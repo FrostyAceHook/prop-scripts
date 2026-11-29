@@ -35,6 +35,7 @@ from spec import show, style_ax, table
 from oring import *
 from system import *
 from system import alias
+from oring import Oring
 from helpers import *
 
 
@@ -56,7 +57,7 @@ def _G_N2O(r):
 def cavity_ratio(area_ratio):
     """ P_cavity/P_tank between an upstream restriction and choked downstream
     ones, `area_ratio` = upstream over downstream area: the same mass flow,
-    psi(r) = r psi* area_ratio**-1. """
+    G(r) = r G(CHOKE) / area_ratio. """
     if area_ratio <= CHOKE:
         return area_ratio # upstream choked too
     f = lambda r: _G_N2O(r) - r*_G_N2O(CHOKE)/area_ratio
@@ -73,28 +74,43 @@ BALL = (200e9, 0.29)
 SEAT = (100e9, 0.34)
 BODY = (69e9, 0.33) # 6061-T6.
 BRASS_YIELD = 310e6 # C36000 half-hard.
+AL_YIELD = 276e6 # 6061-T6.
+
+# The insert's press fit, from an axisymmetric FE of the drawn insert (Ø6.5,
+# 90° cone 5.0 -> 2.0 bore, Ø4.0 recess inside a vertical-sided land, fit band
+# 2.05 mm from the top face to the OD chamfer, pocket floor under it), linear in
+# the diametral interference. Lamé with the 2.0 bore over 1.5 mm gives 168 N/µm
+# and none of these stresses: it under-states the grip (and the press force) by
+# ~1.7x and the brass stresses by ~1.8x. The edge-of-contact pressure spike at
+# the OD chamfer is capped at the brass's plastic limit.
+FIT_GRIP = 408e6 # [N/m] (431e6 with the contact-end spikes uncapped)
+FIT_VM_SEAT = 12.3e12 # [Pa/m]
+FIT_VM_BORE = 19.4e12 # [Pa/m] cone/bore junction
+FIT_VM_POCKET = 9.9e12 # [Pa/m]
 
 
 class VentValve(System):
     # --- conditions (absolute) ---
     P_tank: u.bar # Tank (ullage) pressure: empty to full.
     P_pneumo: u.bar # Pneumatic supply.
-    gap: u.mm # Largest radial extrusion gap at each seal.
+    gap: u.mm # Largest radial extrusion gap the fits must hold, at each seal.
 
     # --- geometry ---
     ball: Circle
-    choke: Circle # Under the seat, from the tank: the flow's choke.
+    choke: Circle # Under the insert, from the tank; the removal punch's bore.
     outlet: Circle # Each outlet line, from the cavity to atmosphere.
     outlets: int # How many.
     shaft: Circle # Pushes the ball; through the shaft seal.
+    shaft_bore: Circle # The housing bore the shaft runs in at its seal.
     piston: Circle # Pneumatic piston bore.
+    piston_shaft: Circle # The piston's own OD, at its seal.
     spring: Spring # Opening, around the shaft; long when open.
 
     # --- seat insert: brass, pressed into the body from above ---
     pocket: Circle # The body's bore it's pressed into.
     insert: Annulus # Its press-fit diameter and bore.
-    insert_L: u.mm # Press-fit length.
-    land: Annulus # The annulus under the seat that seals the pocket.
+    insert_L: u.mm # Press-fit length (to the OD chamfer).
+    land: Annulus # The vertical-sided land under it that seals the pocket.
     coin_width: u.mm # Seat band the ball coins into the cone, across it.
     mu_press: u.none # Friction between brass + Al.
     F_insert_used: u.N # Insertion force that's going to be used.
@@ -102,11 +118,15 @@ class VentValve(System):
     # --- seals ---
     # Each slot is a Groove (sized by hand) or an AutoGroove (sized for its
     # diameter whenever that changes). The seals add shaft.D or piston.D, the
-    # pressure each sees, and the extrusion gap.
+    # pressure each sees, the gap its fit leaves, and the valve's one friction
+    # level: both seals share the lube, the FKM batch and the temperature, so
+    # their friction scatters together.
     gr_shaft: Groove | AutoGroove
     gr_piston: Groove | AutoGroove
+    friction_level: u.none = OringFriction.SPREAD
 
     stroke = alias(u.mm, "spring.travel")
+    friction_factor = 2.0 # On all seal friction in the force balances.
 
     # --- seat and flow path ---
     seat = calc(Circle, # Contact line on a 90° cone. Sets ball.D.
@@ -158,34 +178,56 @@ class VentValve(System):
     interference = calc(u.um, # Diametral.
         lambda s: s.insert.OD - s.pocket.D)
     @computed(u.MPa)
-    def fit_pressure(s): # Lamé: a brass tube in a thick 6061 body.
+    def fit_pressure(s): # Lamé, a brass tube on the 2.0 bore in a thick 6061
+                         # body: for reference only (see FIT_GRIP).
         d, di = s.insert.OD, s.insert.ID
         C = ((1 + BODY[1])/BODY[0]
              + ((d**2 + di**2)/(d**2 - di**2) - SEAT[1])/SEAT[0])
         return max(0.0, s.interference)/(d*C)
-    F_fit = calc(u.N, # Friction pressing it in; also what holds it.
+    F_fit = calc(u.N, # Friction pressing it in; also what holds it. From the
+                      # FE grip of the drawn insert.
+        lambda s: s.mu_press*FIT_GRIP*max(0.0, s.interference))
+    F_fit_old = calc(u.N,
         lambda s: s.mu_press*s.fit_pressure * s.insert.Op*s.insert_L)
-    F_land = calc(u.N, # Bottomed, to yield the land flat. (The floor, under
-                       # so narrow a land, holds ~3x its own yield.)
+    vm_seat = calc(u.MPa, # Brass at the seat line, from the press fit (FE).
+        lambda s: FIT_VM_SEAT*max(0.0, s.interference))
+    vm_bore = calc(u.MPa, # Brass at the cone/bore junction (FE): not a
+                          # functional surface, so it may yield locally.
+        lambda s: FIT_VM_BORE*max(0.0, s.interference))
+    vm_pocket = calc(u.MPa, # 6061 in the pocket wall (FE).
+        lambda s: FIT_VM_POCKET*max(0.0, s.interference))
+    land_flow = calc(u.MPa, # Face pressure that flattens a vertical-sided
+                            # land: plane strain (it's a ring), 2/√3 x yield.
+        lambda s: 2/sqrt(3)*BRASS_YIELD)
+    F_land = calc(u.N, # Bottomed, to flow the land flat. (The 6061 floor,
+                       # under so narrow a land, holds ~2.6-3x its yield.)
+        lambda s: s.land_flow*s.land.A)
+    F_land_old = calc(u.N,
         lambda s: BRASS_YIELD*s.land.A)
-    land_enlargement = calc(u.none,
-            lambda s: (s.F_insert_used - s.F_fit)/BRASS_YIELD/s.land.A)
+    land_enlargement = calc(u.none, # Land area after pressing at
+                                    # F_insert_used, over before.
+        lambda s: max(1.0, (s.F_insert_used - s.F_fit)/s.land_flow/s.land.A))
     F_insert = calc(u.N, # Press force to assemble it.
         lambda s: s.F_fit + s.F_land)
-    F_tank_on_insert = calc(u.N,
+    F_insert_old = calc(u.N,
+        lambda s: s.F_fit_old + s.F_land_old)
+    F_tank_on_insert = calc(u.N, # Lifting it, if the land leaks: tank
+                                 # pressure under its whole bottom face.
         lambda s: s.dP_tank * s.insert.A)
+    retention = calc(u.N, # Grip beyond that.
+        lambda s: s.F_fit - s.F_tank_on_insert)
     F_coin = calc(u.N, # Ball's axial load to coin the seat band: fully
                        # plastic (~3x yield) across it, normal to the cone.
         lambda s: 3*BRASS_YIELD*s.coin_width * s.seat.p/SQRT2)
     P_coin = calc(u.bar, # Supply to coin the seat band.
         lambda s: s.P_supply(s.F_coin, spring=False))
-    P_insert = calc(u.bar, # Supply to press the insert home and coin its land
-                           # through the ball, instead of on a press.
+    P_insert = calc(u.bar, # Supply to press the insert home and flow its land.
         lambda s: s.P_supply(s.F_insert, spring=False))
 
     def P_supply(self, F, spring=True):
         """ Supply that puts axial load `F` on the ball, tank empty: against
-        the closed spring and breakaway friction (which grows with it). """
+        the closed spring and breakaway friction (which grows with it).
+        Friction here is as expected, not factored. """
         P = ATM
         for _ in range(8):
             P = ATM + (F + (self.F_spring_closed if spring else 0)
@@ -201,43 +243,52 @@ class VentValve(System):
         lambda s: max(0.0, s.holding.margin) / s.F_coin)
 
     # --- seals ---
+    gap_shaft = calc(u.mm, # Largest radial gap: shaft pushed to one side.
+        lambda s: max(0.0, s.shaft_bore.D - s.shaft.D))
+    gap_piston = calc(u.mm,
+        lambda s: max(0.0, s.piston.D - s.piston_shaft.D))
     or_shaft = calc(RodSeal, # Shaft through the housing: cavity to dry side.
-        lambda s: s.gr_shaft.seal(RodSeal, "Shaft (N2O side)", s.shaft.D,
-                                  DP=s.P_cavity - ATM, gap=s.gap),
-        lambda s, seal: dict(gr_shaft=Groove.of(seal)))
+        lambda s: s.gr_shaft.tweak(friction_level=s.friction_level).seal(
+            RodSeal, "Shaft (N2O side)", s.shaft.D, DP=s.P_cavity - ATM,
+            gap=s.gap_shaft),
+        lambda s, seal: dict(gr_shaft=Groove.of(seal).tweak(
+            friction_level=OringFriction.NOM)))
     or_piston = calc(PistonSeal,
-        lambda s: s.gr_piston.seal(PistonSeal, "Piston", s.piston.D,
-                                   DP=s.dP_pneumo, gap=s.gap),
-        lambda s, seal: dict(gr_piston=Groove.of(seal)))
+        lambda s: s.gr_piston.tweak(friction_level=s.friction_level).seal(
+            PistonSeal, "Piston", s.piston.D, DP=s.dP_pneumo,
+            gap=s.gap_piston),
+        lambda s, seal: dict(gr_piston=Groove.of(seal).tweak(
+            friction_level=OringFriction.NOM)))
 
     def seals(self):
         return (self.or_shaft, self.or_piston)
 
-    def F_fric(self, kind, opened, pneumo):
-        """ Net `kind` friction, `opened` or closed, with the pneumatics on
-        (`pneumo`) or vented. The cavity is at atmosphere when closed. """
-        return (friction(self.or_shaft, kind,
-                         self.P_cavity - ATM if opened else 0.0)
-              + friction(self.or_piston, kind,
-                         self.dP_pneumo if pneumo else 0.0))
+    def F_fric(self, kind, shaft_DP, pneumo=True):
+        """ Net `kind` friction, factored, with `shaft_DP` across the shaft
+        seal and the pneumatics on (`pneumo`) or vented. """
+        return self.friction_factor*(
+            friction(self.or_shaft, kind, shaft_DP)
+            + friction(self.or_piston, kind, self.dP_pneumo if pneumo else 0.0))
 
 
     # --- force balances (+ve margin = works) ---
-    # Ice is broken at breakaway. The gas isn't counted on to hold it open.
+    # Ice is broken at breakaway. The gas isn't counted on to hold it open, so
+    # nor is the shaft-seal friction it causes: cavity pressure loads the shaft
+    # seal (~0.1 of P*b*πD) far less than it pushes the shaft open (P*A).
     holding = calc(Balance, lambda s: Balance.of( # Margin: seat load.
         (s.F_pneumo, s.F_tank_closed + s.F_spring_closed)))
     opening = calc(Balance, lambda s: Balance.of( # Pneumatics vented.
         (s.F_spring_closed + s.F_tank_closed,
-         s.F_fric("breakaway", opened=False, pneumo=False)),
+         s.F_fric("breakaway", 0.0, pneumo=False)),
         (s.F_spring_open,
-         s.F_fric("running", opened=True, pneumo=False))))
+         s.F_fric("running", 0.0, pneumo=False))))
     closing = calc(Balance, lambda s: Balance.of( # Against the tank.
         (s.F_pneumo,
          s.F_spring_open + s.F_tank_open
-            + s.F_fric("breakaway", opened=True, pneumo=True)),
+            + s.F_fric("breakaway", s.P_cavity - ATM)),
         (s.F_pneumo,
          s.F_spring_closed + s.F_tank_seating
-            + s.F_fric("running", opened=True, pneumo=True))))
+            + s.F_fric("running", s.P_cavity - ATM))))
 
 
     # --- requirements ---
@@ -246,9 +297,10 @@ class VentValve(System):
     opening_min = u.N_(80) # Margins beyond ice and friction, worst case.
     closing_min = u.N_(30) # With the outlets clear.
     closing_blocked_min = u.N_(0) # Anywhere down to iced outlets.
-    flow_ratio_min = 2.0 # Curtain and outlets over the seat bore, so the seat
-                         # bore stays the choke.
+    flow_ratio_min = 2.0 # Curtain and outlets over the throat, so the throat
+                         # stays the choke.
     spring_gap_min = u.mm_(0.25) # Spring to the shaft and the piston bore.
+    seat_ratio_max = 0.8 # Service seat load over the coining load.
 
     def requirements(self):
         return super().requirements() | {
@@ -260,12 +312,18 @@ class VentValve(System):
             "outlet_ratio": (self.flow_ratio_min, None),
             "spring_inner_gap": (self.spring_gap_min, None),
             "spring_outer_gap": (self.spring_gap_min, None),
+            corner("seat_load_ratio", "max"): (None, self.seat_ratio_max),
+            corner("retention"): (0.0, None),
+            corner("vm_seat", "max"): (None, BRASS_YIELD),
+            corner("vm_pocket", "max"): (None, AL_YIELD),
         }
 
 @metric(u.N, "closing.margin (outlets clear)")
 def closing_clear(s):
     """ Closing margin with the outlets at their largest (clear of ice). """
-    return s.tweak({"outlet.D": s.outlet.D.limits[1]}).closing.margin
+    D = s.outlet.D
+    return s.tweak({"outlet.D": D.limits[1] if hasattr(D, "limits") else D}
+                   ).closing.margin
 
 
 
@@ -357,23 +415,25 @@ def build(resizing=False):
             gr_shaft=Groove(oring=finer("mor7x1.5"),
                     root=mm(9.67, tol=(0, 0.05)), Lz=mm(2.1, tol=0.1),
                     **opts_oring()),
-            gr_piston=Groove(oring=finer("mor26x1.5"),
-                    root=mm(26.46, tol=0.05), Lz=mm(2.0, tol=0.1),
+            gr_piston=Groove(oring=finer("mor28x1.5"),
+                    root=mm(28.55, tol=(-0.05, 0)), Lz=mm(2.0, tol=0.1),
                     **opts_oring()),
         )
     vv = VentValve(**conditions(),
         ball=Circle(D=mm(5, tol=0.0025)),
         choke=Circle(D=mm(3, tol=(0.05, 0.1))),
         outlet=Circle(D=mm(3, env=(0.1, 3.0))), outlets=2, # ice maybe blocking.
-        shaft=Circle(D=mm(7.3, iso286="f7")), # H8 bore
-        piston=Circle(D=mm(29.0, iso286="H8")), # f7 shaft
+        shaft=Circle(D=mm(7.3, iso286="f7")),
+        shaft_bore=Circle(D=mm(7.3, iso286="H8")),
+        piston=Circle(D=mm(31.0, iso286="H8")),
+        piston_shaft=Circle(D=mm(31.0, iso286="f7")),
         spring=Spring(material="music wire", d=mm(2.5, tol=0.015),
                       D=mm(13, tol=0.15), n=5.25, L_free=mm(24.2, tol=0.4),
                       L_long=mm(20.3, tol=0.1), L_short=mm(19.3, tol=0.1)),
         pocket=Circle(D=mm(6.5, iso286="H6", centred=True)),
-        insert=Annulus(OD=mm(6.5, iso286="p6", centred=True),
+        insert=Annulus(OD=mm(6.5, iso286="n6", centred=True), # p6 yields seat.
                        ID=mm(2.0, tol=0.05)),
-        insert_L=mm(1.5, tol=0.1),
+        insert_L=mm(2.5, tol=0.1),
         land=Annulus(ID=mm(4.0, tol=0.05),
                      th=mm(0.25, tol=0.05)),
         coin_width=mm(0.15, tol=0),
@@ -401,10 +461,12 @@ def main():
     for name in ("F_pneumo", "P_cavity", "seat_pressure"):
         vv.extents(name, printed=True)
     print("\n--- seat insert ---")
-    for name in ("interference", "fit_pressure", "F_fit", "F_tank_on_insert"):
+    for name in ("interference", "F_fit", "F_fit_old", "F_tank_on_insert",
+                 "vm_seat", "vm_bore", "vm_pocket"):
         vv.extents(name, printed=True)
     print("\n--- seat landing ---")
-    for name in ("F_land", "F_insert", "F_insert_used", "land_enlargement"):
+    for name in ("F_land", "F_land_old", "F_insert", "F_insert_old",
+                 "F_insert_used", "land_enlargement"):
         vv.extents(name, printed=True)
     print("\n--- coining with the piston, tank empty, no spring ---")
     for name in ("F_coin", "P_coin", "P_insert"):
