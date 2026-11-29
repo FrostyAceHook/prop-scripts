@@ -97,6 +97,7 @@ class VentValve(System):
     land: Annulus # The annulus under the seat that seals the pocket.
     coin_width: u.mm # Seat band the ball coins into the cone, across it.
     mu_press: u.none # Friction between brass + Al.
+    F_insert_used: u.N # Insertion force that's going to be used.
 
     # --- seals ---
     # Each slot is a Groove (sized by hand) or an AutoGroove (sized for its
@@ -167,8 +168,12 @@ class VentValve(System):
     F_land = calc(u.N, # Bottomed, to yield the land flat. (The floor, under
                        # so narrow a land, holds ~3x its own yield.)
         lambda s: BRASS_YIELD*s.land.A)
+    land_enlargement = calc(u.none,
+            lambda s: (s.F_insert_used - s.F_fit)/BRASS_YIELD/s.land.A)
     F_insert = calc(u.N, # Press force to assemble it.
         lambda s: s.F_fit + s.F_land)
+    F_tank_on_insert = calc(u.N,
+        lambda s: s.dP_tank * s.insert.A)
     F_coin = calc(u.N, # Ball's axial load to coin the seat band: fully
                        # plastic (~3x yield) across it, normal to the cone.
         lambda s: 3*BRASS_YIELD*s.coin_width * s.seat.p/SQRT2)
@@ -334,10 +339,8 @@ def opts_oring():
     return dict(material="FKM", hardness=u.shoreA_(75, tol=5), lubricated=True)
 
 def conditions():
-    """ Tank empty to full and the pneumatic supply (both absolute), and the
-    extrusion gap the fits must hold. """
-    return dict(P_tank=u.bar_(70, env=(ATM/1e5, 70)),
-                P_pneumo=u.bar_(10, env=(9, 11)),
+    return dict(P_tank=u.bar_(75, env=(0.01, 75)),
+                P_pneumo=u.bar_(10, env=(10, 11)),
                 gap=u.mm_(0.05))
 
 def build(resizing=False):
@@ -352,7 +355,7 @@ def build(resizing=False):
     else:
         orings = dict(
             gr_shaft=Groove(oring=finer("mor7x1.5"),
-                    root=mm(9.67, tol=0.05), Lz=mm(2.0, tol=0.1),
+                    root=mm(9.67, tol=(0, 0.05)), Lz=mm(2.1, tol=0.1),
                     **opts_oring()),
             gr_piston=Groove(oring=finer("mor26x1.5"),
                     root=mm(26.46, tol=0.05), Lz=mm(2.0, tol=0.1),
@@ -362,7 +365,7 @@ def build(resizing=False):
         ball=Circle(D=mm(5, tol=0.0025)),
         choke=Circle(D=mm(3, tol=(0.05, 0.1))),
         outlet=Circle(D=mm(3, env=(0.1, 3.0))), outlets=2, # ice maybe blocking.
-        shaft=Circle(D=mm(7.1, iso286="f7")), # H7 bore
+        shaft=Circle(D=mm(7.3, iso286="f7")), # H8 bore
         piston=Circle(D=mm(29.0, iso286="H8")), # f7 shaft
         spring=Spring(material="music wire", d=mm(2.5, tol=0.015),
                       D=mm(13, tol=0.15), n=5.25, L_free=mm(24.2, tol=0.4),
@@ -375,9 +378,11 @@ def build(resizing=False):
                      th=mm(0.25, tol=0.05)),
         coin_width=mm(0.15, tol=0),
         mu_press=u.none_(0.25, tol=0.075, k=2),
+        F_insert_used=float("nan"), # set after.
         **orings,
     )
     vv = vv.solve("coin_width", "P_coin", u.bar_(18))
+    vv = vv.tweak(dict(F_insert_used=corner("F_insert", "max")(vv)))
     return vv
 
 
@@ -393,11 +398,13 @@ def main():
     for name in vv.balances:
         print(f"{name}: {vv.display(name + '.cases')}")
     print("\n--- service ---")
-    for name in ("F_pneumo", "P_cavity", "seat_stress"):
+    for name in ("F_pneumo", "P_cavity", "seat_pressure"):
         vv.extents(name, printed=True)
     print("\n--- seat insert ---")
-    for name in ("interference", "fit_pressure", "F_fit", "F_land",
-                 "F_insert"):
+    for name in ("interference", "fit_pressure", "F_fit", "F_tank_on_insert"):
+        vv.extents(name, printed=True)
+    print("\n--- seat landing ---")
+    for name in ("F_land", "F_insert", "F_insert_used", "land_enlargement"):
         vv.extents(name, printed=True)
     print("\n--- coining with the piston, tank empty, no spring ---")
     for name in ("F_coin", "P_coin", "P_insert"):
