@@ -5,11 +5,12 @@ IT1-IT14 and the fundamental deviations of the common shaft (c-u) and hole
 (metres), like the rest of the framework.
 
     D = u.mm_(6)
-    it(7, D)                -> 12e-6                  zone width [m]
-    deviations("H7", D)     -> (0.0, 12e-6)           (lower, upper) [m]
-    limits("s6", D)         -> mm(6, tol=(0.019, 0.027)), for build()s
-    fit("H7/s6", D)         -> prints (in µm) and returns the clearance [m]
-    table(D, "H7", "s6")    -> prints the limits of each class
+    zone(7, D)              -> 12e-6               zone width [m]
+    deviation("H7", D)      -> (0.0, 12e-6)        (lower, upper) [m]
+    clearance("H7/s6", D)   -> (-2.7e-05, -7e-06)  (min, max) [m]
+
+    look(D, "H7", "s6", "H7/s6") -> prints the limits or clearance of each
+                                    class
 
 Sizes are "over the lower step, up to and including the upper". IT01/IT0,
 grades above 14, the letters a, b, j, v-zc (and A, B, J, V-ZC), and sizes over
@@ -20,8 +21,6 @@ from bisect import bisect_left
 import re
 
 import spec as u
-
-__all__ = ["deviations", "limits", "fit"]
 
 
 # Main size steps [mm] (upper bounds), for IT and the unsubdivided letters.
@@ -99,10 +98,6 @@ def _it(grade, D):
         raise ValueError(f"IT{grade} isn't covered (IT1-IT14)")
     return IT[grade][_step(D, MAIN)]
 
-def it(grade, D):
-    """ Standard tolerance [m] of IT`grade` at D [m]. """
-    return round(_it(grade, _mm(D))*1e-6, 12)
-
 def _shaft(letter, grade, D):
     # (es, ei) [µm] of a shaft class at D [mm].
     T = _it(grade, D)
@@ -158,41 +153,53 @@ def _deviations(class_, D):
     hi, lo = (_hole if letter[0].isupper() else _shaft)(letter, grade, D)
     return lo, hi
 
-def deviations(class_, D):
+
+def zone(grade, D):
+    """ Standard tolerance [m] of IT`grade` at D [m]. """
+    return round(_it(grade, _mm(D))*1e-6, 12)
+
+def deviation(class_, D):
     """ (lower, upper) deviations [m] of tolerance class `class_` (e.g. "H7",
     "s6", "JS7") at nominal size D [m]. """
     lo, hi = _deviations(class_, _mm(D))
-    return round(lo*1e-6, 9), round(hi*1e-6, 9)
+    return round(lo*1e-6, 12), round(hi*1e-6, 12)
 
-def limits(class_, D, centred=False):
-    """ D [m] with `class_`'s limits as its tolerance (SI). `centred` puts the
-    nominal mid-band, with a symmetric tolerance. """
-    Dm = _mm(D)
-    lo, hi = (x/1000 for x in _deviations(class_, Dm)) # mm
-    if centred:
-        return u.mm_(round(Dm + (lo + hi)/2, 6), tol=round((hi - lo)/2, 6))
-    return u.mm_(Dm, tol=(round(lo, 6), round(hi, 6)))
-
-def fit(spec_, D, show=True):
-    """ (min, max) diametral clearance [m] of fit "HOLE/SHAFT" (e.g.
-    "H7/s6") at D [m]: negative is interference. """
+def clearance(spec_, D):
+    """ (min, max) diametral clearance [m] of fit "HOLE/SHAFT" (e.g. "H7/s6") at
+    D [m]: negative is interference. """
     if "/" not in spec_:
         raise ValueError("expected a hole/shaft fit for spec")
     hole, shaft = (c.strip() for c in spec_.split("/"))
-    H, S = deviations(hole, D), deviations(shaft, D)
-    lo, hi = round(H[0] - S[1], 9), round(H[1] - S[0], 9)
-    if show:
-        kind = ("clearance" if lo >= 0 else "interference" if hi <= 0
-                else "transition")
-        print(f"{spec_} at {_mm(D):g} mm: hole {H[0]*1e6:+g}/{H[1]*1e6:+g}, "
-              f"shaft {S[0]*1e6:+g}/{S[1]*1e6:+g} µm; clearance "
-              f"{lo*1e6:+g} to {hi*1e6:+g} µm ({kind})")
-    return lo, hi
+    H, S = deviation(hole, D), deviation(shaft, D)
+    return round(H[0] - S[1], 12), round(H[1] - S[0], 12)
 
-def table(D, *classes):
-    """ Prints each class's limits at D [m], in µm and mm. """
-    Dm = _mm(D)
+
+def look(D, *classes):
+    """ Prints each classes's limits [µm] at D [m]. Classes may be hole-only,
+    shaft-only, or a hole-shaft pair. """
+    def um(lo, hi):
+        slo = "0" if lo == 0 else f"{lo*1e6:+g}"
+        shi = "0" if hi == 0 else f"{hi*1e6:+g}"
+        return f"{slo}/{shi}"
+    rows = []
     for class_ in classes:
-        lo, hi = _deviations(class_, Dm)
-        print(f"{class_:>5} at {Dm:g} mm: {lo:+8g} {hi:+8g} µm  "
-              f"({Dm + lo/1000:.4f} - {Dm + hi/1000:.4f} mm)")
+        s_hole = s_shaft = s_clearance = " "*7
+        kind = ""
+        if "/" in class_:
+            hole, shaft = (c.strip() for c in class_.split("/"))
+            lo, hi = clearance(class_, D)
+            s_clearance = um(lo, hi)
+            kind = ("clearance" if lo >= 0 else "interference" if hi <= 0
+                    else "transition")
+            kind = f"({kind})"
+        else:
+            hole = shaft = class_
+        letter, _ = _parse(hole)
+        if letter[0].isupper():
+            s_hole = um(*deviation(hole, D))
+        letter, _ = _parse(shaft)
+        if not letter[0].isupper():
+            s_shaft = um(*deviation(shaft, D))
+        rows.append([class_, s_hole, s_shaft, s_clearance, kind])
+    print(f"@ {_mm(D):g} mm, outputs in µm:")
+    print(u.table(rows, ["class", "hole", "shaft", "fit", ""]))

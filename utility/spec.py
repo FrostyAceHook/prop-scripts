@@ -86,11 +86,11 @@ class Unit:
         if centred and iso286 is None:
             raise TypeError("centred only applies with iso286")
         if iso286 is not None:
-            from iso286 import deviations # (it imports this module)
+            from iso286 import deviation # (it imports this module)
             if self.offset:
                 raise TypeError(f"iso286 needs a length unit, not {self.symbol}")
             lo, hi = (round(x/self.scale, 12) for x in
-                      deviations(iso286, value*self.scale))
+                      deviation(iso286, value*self.scale))
             if centred:
                 value = round(value + (lo + hi)/2, 12)
                 tol = round((hi - lo)/2, 12)
