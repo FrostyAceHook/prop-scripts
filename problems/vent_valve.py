@@ -126,7 +126,7 @@ class VentValve(System):
     friction_level: u.none = OringFriction.SPREAD
 
     stroke = alias(u.mm, "spring.travel")
-    friction_factor = 2.0 # On all seal friction in the force balances.
+    friction_factor = 1.3 # On all seal friction in the force balances.
 
     # --- seat and flow path ---
     seat = calc(Circle, # Contact line on a 90° cone. Sets ball.D.
@@ -416,7 +416,7 @@ def build(resizing=False):
                     root=mm(9.67, tol=(0, 0.05)), Lz=mm(2.1, tol=0.1),
                     **opts_oring()),
             gr_piston=Groove(oring=finer("mor28x1.5"),
-                    root=mm(28.55, tol=(-0.05, 0)), Lz=mm(2.0, tol=0.1),
+                    root=mm(28.46, tol=(-0.05, 0)), Lz=mm(2.0, tol=0.1),
                     **opts_oring()),
         )
     vv = VentValve(**conditions(),
@@ -431,7 +431,7 @@ def build(resizing=False):
                       D=mm(13, tol=0.15), n=5.25, L_free=mm(24.2, tol=0.4),
                       L_long=mm(20.3, tol=0.1), L_short=mm(19.3, tol=0.1)),
         pocket=Circle(D=mm(6.5, iso286="H6", centred=True)),
-        insert=Annulus(OD=mm(6.5, iso286="n6", centred=True), # p6 yields seat.
+        insert=Annulus(OD=mm(6.5, iso286="n6", centred=True),
                        ID=mm(2.0, tol=0.05)),
         insert_L=mm(2.5, tol=0.1),
         land=Annulus(ID=mm(4.0, tol=0.05),
@@ -484,7 +484,7 @@ def main():
     F = corner("F_fit", "max")(vv)
     print("contact:", show(A, u.mm2))
     print("force:", show(F, u.N))
-    print("stress", show(F/A, u.MPa))
+    print("stress:", show(F/A, u.MPa))
 
 
 
