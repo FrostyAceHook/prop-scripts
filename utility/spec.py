@@ -73,16 +73,17 @@ class Unit:
     def to_si(self, value: float, *,
               tol: float | tuple[float, float] | None = None,
               env: float | tuple[float, float] | None = None,
-              iso286: str | None = None, centred: bool = False,
-              **options) -> float:
+              iso286: str | None = None, iso2768: str | None = None,
+              centred: bool = False, **options) -> float:
         """
         Display value (in this unit) -> SI value. `tol` and `env` allow spread
         creation also: see `Tol.create` and `Env.create`. A length can instead
         take an ISO 286 class (`iso286="H7"`) as its tol, where `centred` puts
-        the value mid-band, with a symmetric tol.
+        the value mid-band, with a symmetric tol, or an ISO 2768 general
+        tolerance class for a linear size (`iso2768="m"`, or "mK").
         """
-        if sum(x is not None for x in (tol, env, iso286)) > 1:
-            raise ValueError("give at most one of tol, env or iso286")
+        if sum(x is not None for x in (tol, env, iso286, iso2768)) > 1:
+            raise ValueError("give at most one of tol, env, iso286 or iso2768")
         if centred and iso286 is None:
             raise TypeError("centred only applies with iso286")
         if iso286 is not None:
@@ -96,6 +97,12 @@ class Unit:
                 tol = round((hi - lo)/2, 12)
             else:
                 tol = (lo, hi)
+        if iso2768 is not None:
+            from iso2768 import linear # (it imports this module)
+            if self.offset:
+                raise TypeError("iso2768 needs a length unit, "
+                                f"not {self.symbol}")
+            tol = round(linear(iso2768, value*self.scale)/self.scale, 12)
         if tol is not None:
             return Tol.create(value, tol, unit=self, **options)
         if env is not None:

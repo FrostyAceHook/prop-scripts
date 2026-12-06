@@ -1,13 +1,12 @@
 """
 ISO 286 limits and fits, nominal sizes up to 500 mm: standard tolerance grades
 IT1-IT14 and the fundamental deviations of the common shaft (c-u) and hole
-(C-U) letters. The tables are in mm and µm; the functions take and return SI
-(metres), like the rest of the framework.
+(C-U) letters.
 
     D = u.mm_(6)
     zone(7, D)              -> 12e-6               zone width [m]
     deviation("H7", D)      -> (0.0, 12e-6)        (lower, upper) [m]
-    clearance("H7/s6", D)   -> (-2.7e-05, -7e-06)  (min, max) [m]
+    clearance("H7/s6", D)   -> (-27e-6, -7e-6)  (min, max) [m]
 
     look(D, "H7", "s6", "H7/s6") -> prints the limits or clearance of each
                                     class
@@ -21,6 +20,9 @@ from bisect import bisect_left
 import re
 
 import spec as u
+
+
+__all__ = ("zone", "deviation", "clearance")
 
 
 # Main size steps [mm] (upper bounds), for IT and the unsubdivided letters.
@@ -170,6 +172,9 @@ def clearance(spec_, D):
     if "/" not in spec_:
         raise ValueError("expected a hole/shaft fit for spec")
     hole, shaft = (c.strip() for c in spec_.split("/"))
+    if not (_parse(hole)[0].isupper() and _parse(shaft)[0].islower()):
+        raise ValueError(f"expected a HOLE/shaft fit (e.g. \"H7/s6\"), "
+                         f"got {spec_!r}")
     H, S = deviation(hole, D), deviation(shaft, D)
     return round(H[0] - S[1], 12), round(H[1] - S[0], 12)
 
