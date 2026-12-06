@@ -78,38 +78,35 @@ class Unit:
         """
         Display value (in this unit) -> SI value. `tol` and `env` allow spread
         creation also: see `Tol.create` and `Env.create`. A length can instead
-        take an ISO 286 class (`iso286="H7"`) as its tol, where `centred` puts
-        the value mid-band, with a symmetric tol, or an ISO 2768 general
-        tolerance class for a linear size (`iso2768="m"`, or "mK").
+        take an ISO 286 class (`iso286="H7"`) as its tol, or an ISO 2768 general
+        tolerance class for a linear size (`iso2768="m"`, or "mK"). `centred`
+        puts the value in the centre of the band, with a symmetric tolerance.
         """
         if sum(x is not None for x in (tol, env, iso286, iso2768)) > 1:
             raise ValueError("give at most one of tol, env, iso286 or iso2768")
-        if centred and iso286 is None:
-            raise TypeError("centred only applies with iso286")
         if iso286 is not None:
             from iso286 import deviation # (it imports this module)
             if self.offset:
                 raise TypeError(f"iso286 needs a length unit, not {self.symbol}")
-            lo, hi = (round(x/self.scale, 12) for x in
-                      deviation(iso286, value*self.scale))
-            if centred:
-                value = round(value + (lo + hi)/2, 12)
-                tol = round((hi - lo)/2, 12)
-            else:
-                tol = (lo, hi)
+            tol = tuple(x/self.scale for x in
+                        deviation(iso286, value*self.scale))
         if iso2768 is not None:
             from iso2768 import linear # (it imports this module)
             if self.offset:
                 raise TypeError("iso2768 needs a length unit, "
                                 f"not {self.symbol}")
-            tol = round(linear(iso2768, value*self.scale)/self.scale, 12)
+            tol = linear(iso2768, value*self.scale)/self.scale
         if tol is not None:
-            return Tol.create(value, tol, unit=self, **options)
-        if env is not None:
-            return Env.create(value, env, unit=self, **options)
-        if options:
+            spread = Tol.create(value, tol, unit=self, **options)
+        elif env is not None:
+            spread = Env.create(value, env, unit=self, **options)
+        elif centred:
+            raise TypeError("centred only applies with a spread")
+        elif options:
             raise TypeError(f"{', '.join(options)} only apply with tol or env")
-        return value * self.scale + self.offset
+        else:
+            return value * self.scale + self.offset
+        return spread.centred() if centred else spread
 
     def from_si(self, si):
         """ SI value -> display value. """
@@ -234,6 +231,19 @@ class Spread(float):
     def recentre(self, nominal):
         """ The same band around a new nominal, per its anchor. """
         return type(self)(nominal, **self._state())
+
+    def centred(self):
+        """ The same limits, with the nominal at the centre of the spread. """
+        lo, hi = self.limits
+        mid, half = (lo + hi)/2, (hi - lo)/2
+        state = self._state()
+        if self._anchor == "abs":
+            state.update(lo=-half, hi=half)
+        elif self._anchor == "rel":
+            if mid == 0:
+                raise ValueError("a relative band can't centre on zero")
+            state.update(lo=-half/abs(mid), hi=half/abs(mid))
+        return type(self)(mid, **state)
 
     def __setattr__(self, name, value):
         raise AttributeError(f"{type(self).__name__} is immutable")
