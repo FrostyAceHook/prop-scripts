@@ -88,9 +88,9 @@ RUNOUT = {"H": 0.1, "K": 0.2, "L": 0.5}
 
 def _step(L, steps, low=0):
     # Index of `L`'s [mm] size step, from `low` (included, unless it's 0).
-    if not (0 < L and low <= L <= steps[-1]):
+    if not (low <= abs(L) <= steps[-1]):
         raise ValueError(f"{L:g} mm is outside {low:g}-{steps[-1]:g} mm")
-    return bisect_left(steps, L)
+    return bisect_left(steps, abs(L))
 
 def _mm(L):
     return round(L*1e3, 9) # m -> mm, clean at the step bounds

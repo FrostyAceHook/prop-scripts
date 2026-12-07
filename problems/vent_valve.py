@@ -36,7 +36,10 @@ from oring import *
 from system import *
 from system import alias
 from oring import Oring
-from helpers import *
+from geometry import Circle, Annulus
+from structures import AL6061_T6, ThickWall
+from spring import SPRING_WIRE, Spring
+from balance import Balance
 
 
 SQRT2 = sqrt(2)
@@ -147,14 +150,14 @@ class VentValve(System):
 
     # --- pressure forces (+ve opens) ---
     dP_tank = calc(u.bar,
-        lambda s: s.P_tank - ATM)
+        lambda s: s.P_tank - u.ATM)
     dP_pneumo = calc(u.bar,
-        lambda s: s.P_pneumo - ATM)
+        lambda s: s.P_pneumo - u.ATM)
     @computed(u.bar)
     def P_cavity(s): # Open: the outlets choked, the choke bore choked too
                      # (P_tank*A_choke/A_outlets) or, as the outlets shrink
                      # past it, subsonic, up to P_tank as they close.
-        return max(ATM, s.P_tank*cavity_ratio(s.choke.A/s.outlets_A))
+        return max(u.ATM, s.P_tank*cavity_ratio(s.choke.A/s.outlets_A))
     @computed(u.N)
     def F_jet(s): # Open: the seat bore's jet, all turned by the ball. Choked
                   # thrust, or 2 dP A when nearly unchoked (-> 0 with dP).
@@ -164,11 +167,11 @@ class VentValve(System):
     F_tank_closed = calc(u.N, # Inside the seat line.
         lambda s: s.dP_tank * s.seat.A)
     F_tank_open = calc(u.N, # Cavity over the shaft, and the jet.
-        lambda s: (s.P_cavity - ATM)*s.shaft.A + s.F_jet)
+        lambda s: (s.P_cavity - u.ATM)*s.shaft.A + s.F_jet)
     F_tank_seating = calc(u.N, # Closing onto the seat: tank inside the seat
                                # line, the cavity still pressurised outside it.
         lambda s: s.dP_tank*s.seat.A
-                + (s.P_cavity - ATM)*(s.shaft.A - s.seat.A))
+                + (s.P_cavity - u.ATM)*(s.shaft.A - s.seat.A))
     F_pneumo = calc(u.N, # Closes.
         lambda s: s.dP_pneumo * s.piston.A)
     F_spring_open = alias(u.N, "spring.F_long")
@@ -228,11 +231,11 @@ class VentValve(System):
         """ Supply that puts axial load `F` on the ball, tank empty: against
         the closed spring and breakaway friction (which grows with it).
         Friction here is as expected, not factored. """
-        P = ATM
+        P = u.ATM
         for _ in range(8):
-            P = ATM + (F + (self.F_spring_closed if spring else 0)
-                       + friction(self.or_shaft, "breakaway", 0.0)
-                       + friction(self.or_piston, "breakaway", P - ATM)
+            P = u.ATM + (F + (self.F_spring_closed if spring else 0)
+                       + self.or_shaft.friction("breakaway", 0.0)
+                       + self.or_piston.friction("breakaway", P - u.ATM)
                        )/self.piston.A
         return P
     seat_pressure = calc(u.MPa, # Mean normal pressure on the coined band at
@@ -249,7 +252,7 @@ class VentValve(System):
         lambda s: max(0.0, s.piston.D - s.piston_shaft.D))
     or_shaft = calc(RodSeal, # Shaft through the housing: cavity to dry side.
         lambda s: s.gr_shaft.tweak(friction_level=s.friction_level).seal(
-            RodSeal, "Shaft (N2O side)", s.shaft.D, DP=s.P_cavity - ATM,
+            RodSeal, "Shaft (N2O side)", s.shaft.D, DP=s.P_cavity - u.ATM,
             gap=s.gap_shaft),
         lambda s, seal: dict(gr_shaft=Groove.of(seal).tweak(
             friction_level=OringFriction.NOM)))
@@ -267,8 +270,8 @@ class VentValve(System):
         """ Net `kind` friction, factored, with `shaft_DP` across the shaft
         seal and the pneumatics on (`pneumo`) or vented. """
         return self.friction_factor*(
-            friction(self.or_shaft, kind, shaft_DP)
-            + friction(self.or_piston, kind, self.dP_pneumo if pneumo else 0.0))
+            self.or_shaft.friction(kind, shaft_DP)
+            + self.or_piston.friction(kind, self.dP_pneumo if pneumo else 0.0))
 
 
     # --- force balances (+ve margin = works) ---
@@ -276,19 +279,19 @@ class VentValve(System):
     # nor is the shaft-seal friction it causes: cavity pressure loads the shaft
     # seal (~0.1 of P*b*πD) far less than it pushes the shaft open (P*A).
     holding = calc(Balance, lambda s: Balance.of( # Margin: seat load.
-        (s.F_pneumo, s.F_tank_closed + s.F_spring_closed)))
+        holding=(s.F_pneumo, s.F_tank_closed + s.F_spring_closed)))
     opening = calc(Balance, lambda s: Balance.of( # Pneumatics vented.
-        (s.F_spring_closed + s.F_tank_closed,
-         s.F_fric("breakaway", 0.0, pneumo=False)),
-        (s.F_spring_open,
-         s.F_fric("running", 0.0, pneumo=False))))
+        start=(s.F_spring_closed + s.F_tank_closed,
+            s.F_fric("breakaway", 0.0, pneumo=False)),
+        moving=(s.F_spring_open,
+            s.F_fric("running", 0.0, pneumo=False))))
     closing = calc(Balance, lambda s: Balance.of( # Against the tank.
-        (s.F_pneumo,
-         s.F_spring_open + s.F_tank_open
-            + s.F_fric("breakaway", s.P_cavity - ATM)),
-        (s.F_pneumo,
-         s.F_spring_closed + s.F_tank_seating
-            + s.F_fric("running", s.P_cavity - ATM))))
+        start=(s.F_pneumo,
+            s.F_spring_open + s.F_tank_open
+            + s.F_fric("breakaway", s.P_cavity - u.ATM)),
+        moving=(s.F_pneumo,
+            s.F_spring_closed + s.F_tank_seating
+            + s.F_fric("running", s.P_cavity - u.ATM))))
 
 
     # --- requirements ---
@@ -341,7 +344,7 @@ def venting(vv, V=u.L_(11), m0=u.kg_(8), T0=u.degC_(5), Cd=0.65,
     A = vv.choke.A
 
     def mdot(P, rho):
-        ratio = ATM / P
+        ratio = u.ATM / P
         if ratio >= 1.0:
             return 0.0
         if ratio <= CHOKE:
@@ -375,16 +378,16 @@ def venting(vv, V=u.L_(11), m0=u.kg_(8), T0=u.degC_(5), Cd=0.65,
 
 def thick_walls(vv):
     inlet = ThickWall(
+        mat=AL6061_T6,
         wall=Annulus(OD=u.mm_(25.4/4, tol=(-0.05, 0)), ID=u.mm_(3, tol=0.1)),
         Pi=corner("P_tank", "max")(vv),
-        **AL6061_T6,
     )
     print("inlet ", end="")
     inlet.extents("SF", printed=True)
     piston = ThickWall(
+        mat=AL6061_T6,
         wall=Annulus(ID=vv.piston.D, th=u.mm_(2.5, tol=0.1)),
         Pi=corner("P_insert", "max")(vv),
-        **AL6061_T6,
     )
     print("piston housing (during assembly) ", end="")
     piston.extents("SF", printed=True)
@@ -413,23 +416,23 @@ def build(resizing=False):
     else:
         orings = dict(
             gr_shaft=Groove(oring=finer("mor7x1.5"),
-                    root=mm(9.67, tol=(0, 0.05)), Lz=mm(2.1, tol=0.1),
+                    root=mm(9.67, tol=0.05), Lz=mm(2.2, tol=0.1),
                     **opts_oring()),
             gr_piston=Groove(oring=finer("mor28x1.5"),
-                    root=mm(28.46, tol=(-0.05, 0)), Lz=mm(2.0, tol=0.1),
+                    root=mm(28.48, tol=0.05), Lz=mm(2.0, tol=0.1),
                     **opts_oring()),
         )
     vv = VentValve(**conditions(),
         ball=Circle(D=mm(5, tol=0.0025)),
-        choke=Circle(D=mm(3, tol=(0.05, 0.1))),
+        choke=Circle(D=mm(3, tol=(0.0, 0.2))),
         outlet=Circle(D=mm(3, env=(0.1, 3.0))), outlets=2, # ice maybe blocking.
         shaft=Circle(D=mm(7.3, iso286="f7")),
         shaft_bore=Circle(D=mm(7.3, iso286="H8")),
         piston=Circle(D=mm(31.0, iso286="H8")),
         piston_shaft=Circle(D=mm(31.0, iso286="f7")),
-        spring=Spring(material="music wire", d=mm(2.5, tol=0.015),
-                      D=mm(13, tol=0.15), n=5.25, L_free=mm(24.2, tol=0.4),
-                      L_long=mm(20.3, tol=0.1), L_short=mm(19.3, tol=0.1)),
+        spring=Spring(wire=SPRING_WIRE["hard drawn"], d=mm(2.5, tol=0.0203),
+                      D=mm(13, tol=0.6096), n=5.14, L_free=mm(24.2, tol=1.1435),
+                      L_long=mm(20.3, tol=0.2), L_short=mm(19.3, tol=0.2)),
         pocket=Circle(D=mm(6.5, iso286="H6", centred=True)),
         insert=Annulus(OD=mm(6.5, iso286="n6", centred=True),
                        ID=mm(2.0, tol=0.05)),
@@ -444,6 +447,80 @@ def build(resizing=False):
     vv = vv.solve("coin_width", "P_coin", u.bar_(18))
     vv = vv.tweak(dict(F_insert_used=corner("F_insert", "max")(vv)))
     return vv
+
+
+
+
+
+def tol_spring():
+    class Installation(System):
+        land_shaft: u.mm
+        shaft_piston: u.mm
+        land_shoulder: u.mm
+
+        net = calc(u.mm, lambda s:
+            s.land_shaft + s.shaft_piston - s.land_shoulder)
+
+    class Opened(System):
+        land_groove: u.mm
+        land_shoulder: u.mm
+        shoulder_top: u.mm
+        top_piston: u.mm
+
+        net = calc(u.mm, lambda s:
+            s.land_shoulder + s.shoulder_top - s.top_piston
+            - s.land_groove
+        )
+
+    class Closed(System):
+        land_groove: u.mm
+        land_crush: u.mm
+        crush_coin: u.mm
+        coin_ball: u.mm
+        ball_dimple: u.mm
+        dimple_shaft: u.mm
+        shaft_piston: u.mm
+
+        net = calc(u.mm, lambda s:
+            s.land_crush + s.crush_coin + s.coin_ball + s.ball_dimple
+                + s.dimple_shaft + s.shaft_piston
+            - s.land_groove
+        )
+
+    mm = u.mm_
+    installation = Installation(
+        land_shaft=mm(3.9, tol=(0, 0.05)),
+        shaft_piston=mm(26.829, tol=(0, 0.05)),
+        land_shoulder=mm(30.629, tol=(-0.05, 0)),
+    )
+    opened = Opened(
+        land_groove=mm(13.6, tol=0.05),
+        land_shoulder=mm(24.629, tol=0.05),
+        shoulder_top=mm(14.271, tol=0.05),
+        top_piston=mm(5, tol=0.05),
+    )
+    min_crush = corner("net", "min", limits=True)(installation)
+    max_crush = corner("net", "max", limits=True)(installation)
+    closed = Closed(
+        land_groove=mm(13.6, tol=0.05),
+        land_crush=mm(min_crush, tol=(0, max_crush - min_crush)),
+        crush_coin=mm(3.9, tol=(0, 0.05)),
+        coin_ball=mm(3.536, tol=0.05),
+        ball_dimple=mm(-5, tol=0),
+        dimple_shaft=mm(3.656, tol=0.05),
+        shaft_piston=mm(26.829, tol=(0, 0.05)),
+    )
+
+    mn = lambda s: show(corner("net", "min", limits=True)(s), u.mm)
+    mx = lambda s: show(corner("net", "max", limits=True)(s), u.mm)
+    print(f"installation min: {mn(installation)}")
+    print(f"installation max: {mx(installation)}")
+    print(f"closed min: {mn(closed)}")
+    print(f"closed max: {mx(closed)}")
+    print(f"opened min: {mn(opened)}")
+    print(f"opened max: {mx(opened)}")
+
+
 
 
 def main():

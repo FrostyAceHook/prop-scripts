@@ -6,7 +6,7 @@ and the injector: a sleeve sliding over a static egg-shaped plug.
   open  : the sleeve has slid downstream; flow passes around the egg and
           through the sleeve's bore.
 
-  opens  : tank pressure on the sleeve (and an optional spring)
+  opens  : tank pressure on the sleeve
   closes : pneumatic pressure on the sleeve's piston (downstream face)
   resists: o-ring friction
 
@@ -33,10 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "utility"))
 import spec as u
 from oring import *
 from system import *
-from helpers import *
-
-
-AL6061_Ys = u.MPa_(241)
+from geometry import Circle
+from balance import Balance
 
 
 class MainOxidiserValve(System):
@@ -84,10 +82,12 @@ class MainOxidiserValve(System):
     def F_fric(self, kind, seat=None, us=0.0, ds=0.0, piston=0.0):
         """ Net `kind` friction with these pressure differences across the
         seals (`seat` None: the seat seal isn't engaged). """
-        F = (friction(self.or_us, kind, us) + friction(self.or_ds, kind, ds)
-             + friction(self.or_piston, kind, piston))
-        return F if seat is None else F + friction(self.or_seat, kind, seat)
-    F_fric_breakaway = calc(u.N, lambda s: s.F_fric("breakaway", seat=s.Pg_tank, us=s.Pg_tank, ds=0.0, piston=s.Pg_pneumo))
+        F = (self.or_us.friction(kind, us) + self.or_ds.friction(kind, ds)
+             + self.or_piston.friction(kind, piston))
+        return F if seat is None else F + self.or_seat.friction(kind, seat)
+    F_fric_breakaway = calc(u.N,
+        lambda s: s.F_fric("breakaway", seat=s.Pg_tank, us=s.Pg_tank, ds=0.0,
+                           piston=s.Pg_pneumo))
 
     # --- walls ---
     # (Rounded to the pm, so round dimensions meet round limits.)
@@ -102,8 +102,8 @@ class MainOxidiserValve(System):
         lambda s: (s.or_piston.gland_root - s.sleeve_us.D)/2)
 
     # --- gauge pressures ---
-    Pg_tank = calc(u.bar, lambda s: s.P_tank - ATM)
-    Pg_pneumo = calc(u.bar, lambda s: s.P_pneumo - ATM)
+    Pg_tank = calc(u.bar, lambda s: s.P_tank - u.ATM)
+    Pg_pneumo = calc(u.bar, lambda s: s.P_pneumo - u.ATM)
 
     # --- areas ---
     A_closed = calc(u.mm2, # Tank pushes open, closed.
@@ -114,36 +114,29 @@ class MainOxidiserValve(System):
         lambda s: s.piston.A - s.sleeve_ds.A)
 
     # --- forces (+ve opens) ---
-    spring: Spring | None = None # Opening, long when open. Preferably none.
     F_tank_closed = calc(u.N,
         lambda s: s.Pg_tank * s.A_closed)
     F_tank_open = calc(u.N,
         lambda s: s.Pg_tank * s.A_open)
     F_pneumo = calc(u.N, # Closes.
         lambda s: s.Pg_pneumo * s.A_pneumo)
-    F_spring_open = calc(u.N,
-        lambda s: s.spring.F_long if s.spring else 0.0)
-    F_spring_closed = calc(u.N,
-        lambda s: s.spring.F_short if s.spring else 0.0)
 
     # --- force balances (+ve margin = works) ---
     holding = calc(Balance, lambda s: Balance.of( # Closed, filling.
-        (s.F_pneumo, s.F_tank_closed + s.F_spring_closed)))
+        holding=(s.F_pneumo, s.F_tank_closed)))
     opening = calc(Balance, lambda s: Balance.of( # Pneumatics vented.
         # Breakaway closed, the seat sealing.
-        (s.F_tank_closed + s.F_spring_closed,
-         s.F_fric("breakaway", seat=s.Pg_tank, us=s.Pg_tank)),
+        start=(s.F_tank_closed,
+            s.F_fric("breakaway", seat=s.Pg_tank, us=s.Pg_tank)),
         # Past the seat, the bore at tank pressure.
-        (s.F_tank_open + s.F_spring_open,
-         s.F_fric("running", us=s.Pg_tank, ds=s.Pg_tank))))
+        moving=(s.F_tank_open,
+            s.F_fric("running", us=s.Pg_tank, ds=s.Pg_tank))))
     closing = calc(Balance, lambda s: Balance.of( # Tank empty.
-        (s.F_pneumo,
-         s.F_spring_open
-            + s.F_fric("breakaway", ds=s.Pg_pneumo, piston=s.Pg_pneumo)),
+        start=(s.F_pneumo,
+            s.F_fric("breakaway", ds=s.Pg_pneumo, piston=s.Pg_pneumo)),
         # Onto the seat.
-        (s.F_pneumo,
-         s.F_spring_closed
-            + s.F_fric("running", seat=0.0, ds=s.Pg_pneumo,
+        moving=(s.F_pneumo,
+            s.F_fric("running", seat=0.0, ds=s.Pg_pneumo,
                        piston=s.Pg_pneumo))))
 
 
@@ -178,15 +171,64 @@ def build():
         sleeve_us=Circle(D=mm(28.625, iso286="f7")),
         sleeve_ds=Circle(D=mm(23.8, iso286="f7")),
         piston=Circle(D=mm(50.11, iso286="H8")),
-        gr_seat=Groove(oring=finer("BS017"),
-                root=mm(18.0, iso286="H9"), Lz=mm(2.65, tol=0.1), **opts_oring()),
-        gr_us=Groove(oring=finer("BS024"),
-                root=mm(31.425, iso286="H9"), Lz=mm(2.0, tol=0.1), **opts_oring()),
-        gr_ds=Groove(oring=finer("BS021"),
-                root=mm(26.65, iso286="H9"), Lz=mm(2.0, tol=0.1), **opts_oring()),
-        gr_piston=Groove(oring=finer("BS132"),
-                root=mm(45.75, iso286="H9"), Lz=mm(2.65, tol=0.1), **opts_oring()),
+        gr_seat=Groove(oring=finer("BS017"), **opts_oring(),
+                root=mm(18.0, iso286="H9"), Lz=mm(2.65, tol=0.1)),
+        gr_us=Groove(oring=finer("BS024"), **opts_oring(),
+                root=mm(31.425, iso286="H9"), Lz=mm(2.0, tol=0.1)),
+        gr_ds=Groove(oring=finer("BS021"), **opts_oring(),
+                root=mm(26.65, iso286="H9"), Lz=mm(2.0, tol=0.1)),
+        gr_piston=Groove(oring=finer("BS132"), **opts_oring(),
+                root=mm(45.75, iso286="H9"), Lz=mm(2.65, tol=0.1)),
     )
+
+
+
+
+def oring_radial_excesses():
+    class Check(System):
+        oring_CS: u.mm
+        gland_ID: u.mm
+        gland_OD: u.mm
+        gland_th = calc(u.mm, lambda s: (s.gland_OD - s.gland_ID)/2)
+        excess = calc(u.mm, lambda s: s.oring_CS - s.gland_th)
+    mm = u.mm_
+
+    print("mol ", end="")
+    Check(
+        oring_CS=finer("MOR28x2").CS,
+        gland_ID=mm(28.575, iso286="f7"),
+        gland_OD=mm(31.5, tol=0.025),
+    ).extents("excess", printed=True, limits=True)
+
+    print("seat ", end="")
+    Check(
+        oring_CS=finer("BS017").CS,
+        gland_ID=mm(18, tol=0.025),
+        gland_OD=mm(20.72, iso286="H8"),
+    ).extents("excess", printed=True, limits=True)
+
+    print("sleeve ", end="")
+    Check(
+        oring_CS=finer("BS132").CS,
+        gland_ID=mm(45.75, tol=0.025),
+        gland_OD=mm(50.11, iso286="H8"),
+    ).extents("excess", printed=True, limits=True)
+
+    print("upstream ", end="")
+    Check(
+        oring_CS=finer("BS024").CS,
+        gland_ID=mm(28.625, iso286="f7"),
+        gland_OD=mm(31.425, tol=0.025),
+    ).extents("excess", printed=True, limits=True)
+
+    print("downstream ", end="")
+    Check(
+        oring_CS=finer("BS021").CS,
+        gland_ID=mm(23.8, iso286="f7"),
+        gland_OD=mm(26.65, tol=0.025),
+    ).extents("excess", printed=True, limits=True)
+
+
 
 
 def main():

@@ -560,6 +560,9 @@ _PI = 3.141592653589793
 _ABSZ = 273.15
 
 
+ATM = _ATM # [Pa] Standard atmosphere, absolute.
+
+
 # Dimensionless.
 none = Annotated[_Float, None]
 none_ = Converter()
@@ -591,6 +594,12 @@ L = Annotated[_Float, Unit("L", 1e-3)]
 L_ = Converter(L)
 cc = Annotated[_Float, Unit("cm³", 1e-6)]
 cc_ = Converter(cc)
+
+# Second moment of area.
+m4 = Annotated[_Float, Unit("m⁴")]
+m4_ = Converter(m4)
+mm4 = Annotated[_Float, Unit("mm⁴", 1e-12)]
+mm4_ = Converter(mm4)
 
 # Angle/rotation.
 rad = Annotated[_Float, Unit("rad")]
@@ -645,6 +654,8 @@ kPa = Annotated[_Float, Unit("kPa", 1e3)]
 kPa_ = Converter(kPa)
 MPa = Annotated[_Float, Unit("MPa", 1e6)]
 MPa_ = Converter(MPa)
+GPa = Annotated[_Float, Unit("GPa", 1e9)]
+GPa_ = Converter(GPa)
 bar = Annotated[_Float, Unit("bar", 1e5)]
 bar_ = Converter(bar)
 psi = Annotated[_Float, Unit("psi", 6894.757293168)]

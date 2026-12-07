@@ -671,6 +671,18 @@ class RadialSeal(Oring):
                 + s.mu_pressure * s.F_normal_pressure)
     F_friction_breakaway = calc(u.N,
         lambda s: s.mu_breakaway * s.F_normal)
+    def friction(self, kind, DP=None, friction_level=None):
+        """ Returns the `kind` friction ("running" or "breakaway"), with `DP`
+        across the seal and at `friction_level` (each default to current). A
+        negative DP counts as 0. """
+        if kind not in ("running", "breakaway"):
+            raise ValueError("kind must be 'running' or 'breakaway'")
+        changes = {}
+        if DP is not None:
+            changes["DP"] = u.bare(max(0.0, float(DP)))
+        if friction_level is not None:
+            changes["friction_level"] = friction_level
+        return getattr(self.tweak(changes), "F_friction_" + kind)
 
 
     def requirements(self):

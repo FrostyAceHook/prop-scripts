@@ -17,8 +17,12 @@ from spec import show
 from oring import *
 from system import *
 from travel import *
-from helpers import *
+from geometry import Circle
+from balance import Balance
 
+
+def ifnan(x, dflt):
+    return dlft if x != x else x
 
 
 class QuickDisconnect(System):
@@ -78,8 +82,8 @@ class QuickDisconnect(System):
 
     # --- force balances (+ve margin = works) ---
     actuate = calc(Balance, lambda s: Balance.of(
-        (s.F_pneumo, s.F_fric_breakaway),
-        (s.F_pneumo, s.F_fric_running)))
+        start=(s.F_pneumo, s.F_fric_breakaway),
+        moving=(s.F_pneumo, s.F_fric_running)))
 
 
     # --- requirements ---
@@ -138,10 +142,9 @@ class QuickDisconnect(System):
 
 
 def opts_oring():
-    return dict(material="NBR", hardness=u.shoreA_(70, tol=5), lubricated=True)
+    return dict(material="FKM", hardness=u.shoreA_(75, tol=5), lubricated=True)
 
 def build():
-    """ The design as drawn: every seal hand-sized. """
     mm, ms, bar = u.mm_, u.ms_, u.bar_
     return QuickDisconnect(
         m=0.00339039, stroke=mm(3.4),
@@ -149,7 +152,7 @@ def build():
         sim_dt=ms(0.001), sim_t_end=ms(200),
         tube=Circle(D=mm(6, tol=(-0.1, 0.05))),
         piston=Circle(D=mm(15.2, tol=(0, 0.05))),
-        P_pneumo=bar(10, env=(8, 10)),
+        P_pneumo=bar(10, env=(10, 12)),
         gr_tube=Groove(oring=finer("mor6x1"),
                 root=mm(7.72, tol=0.05), Lz=mm(1.4, tol=0.1), **opts_oring()),
         gr_inner=Groove(oring=finer("mor6x1"),
@@ -173,64 +176,6 @@ def main():
         seal.outline(succinct=True)
     qd.verify().report()
 
-
-
-def tolerances(qd):
-    """ What drives the actuation margin, and its worst build. """
-    qd.variation("actuate.margin").report()
-    worst = qd.corners("actuate.margin", check=20000, seed=1)
-    worst.report()
-    build = worst.build()
-    print("worst build:", build.display("actuate.margin"),
-          build.display("F_fric_breakaway"), build.display("P_pneumo"))
-    qd.corners("actuate.margin", limits=True).report() # arithmetic worst
-
-
-def sweeps(qd):
-    """ Margin against supply pressure (as built), and against bore (as
-    designed: the outer seal re-sized for each bore). """
-    k3 = corner("actuate.margin")
-    # A shifting envelope, so the sweep can move the supply past 8-10 bar.
-    shifting = qd.tweak(P_pneumo=u.bar_(10, env=(-2, 0), abs=True))
-    P = [u.bar_(p) for p in (4, 5, 6, 7, 8, 9, 10, 11, 12)]
-    sweep = shifting.sweep("P_pneumo", P, "actuate.margin", k3,
-                           "F_fric_breakaway")
-    sweep.report()
-    sweep.plot()
-
-    design = resizing(qd)
-    D = u.mm_(np.linspace(12, 30, 100))
-    sweep = design.sweep("piston.D", D, "actuate.margin", k3,
-                         "or_outer.F_friction_breakaway")
-    sweep.report()
-    sweep.plot()
-
-
-def grid(qd):
-    """ Where the 3σ actuation margin runs out, over supply and bore. """
-    design = resizing(qd).tweak(P_pneumo=u.bar_(10, env=(-2, 0), abs=True))
-    P = u.bar_(np.linspace(3, 10, 10))
-    D = u.mm_(np.linspace(10, 30, 50))
-    g = design.grid("piston.D", D, "P_pneumo", P, corner("actuate.margin"))
-    g.plot()
-    return g
-
-
-def optimise(qd):
-    """ The smallest bore that actuates at 3σ with the outer seal's
-    requirements met, then the most robust bore at 10 bar. """
-    design = resizing(qd)
-    reqs = design.requirements().without("or_tube", "or_inner")
-    best = design.optimise("piston.D", {"piston.D": (u.mm_(10), u.mm_(20))},
-                           reqs, seed=1, popsize=8, maxiter=20, verbose=False)
-    best.report()
-    robust = design.optimise(
-            worst_sigma.without("or_tube", "or_inner"),
-            {"piston.D": (u.mm_(10), u.mm_(20))}, reqs.nominal(),
-            maximise=True, seed=1, popsize=8, maxiter=20, verbose=False)
-    robust.report()
-    robust.system.verify().report()
-    return best, robust
 
 
 if __name__ == "__main__":
