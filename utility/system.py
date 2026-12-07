@@ -1,73 +1,46 @@
 """
-Store a system as its independent inputs, allowing nice interaction.
-
-Subclass `System` and declare the independent inputs as annotated fields. Declare
-any dependent outputs as @property, with a property setter to make it settable.
-This setter must return a dictionary of input changes that produce the requested
-value. Annotate fields and getters' return types with a display unit from `spec`:
+A `System` is a design stored as its independent inputs, with outputs computed
+from them and settable back through them. Inputs are annotated fields, and
+outputs are a `derived`, a `calc`, or a property. A setter returns the changes
+(to inputs, or other settable outputs) that give the requested value. Annotate
+each with a display unit from `spec`.
 
     from math import pi, sqrt
     import spec as u
     from system import System, calc, derived
 
-    Carea = lambda D: pi/4 * D**2
-    Cdiam = lambda A: sqrt(4/pi * A)
-
     class Piston(System):
-        # 1. Field: an independent input.
-        D: u.mm
+        D: u.mm                                     # an input
         P: u.bar
         stroke: u.mm
-
-        # 2. derived: an output dependant on only one parameter.
-        A = derived(u.mm2, "D", Carea, Cdiam)
-
-        # 3. calc: any output (shorter form than property).
+        A = derived(u.mm2, "D", lambda D: pi/4 * D**2,
+                    lambda A: sqrt(4/pi * A))       # from one input
         swept = calc(u.cc,
                 lambda s: s.A * s.stroke,
                 lambda s, V: dict(stroke=V / s.A))
-
-        # 4. property: any output.
         @property
-        def F(self) -> u.N: # annotate unit here.
+        def F(self) -> u.N:
             return self.P * self.A
         @F.setter
         def F(self, F):
-            return dict(A=F / self.P) # may set outputs, not just inputs.
+            return dict(A=F / self.P)               # may set outputs too
 
     p = Piston(D=u.mm_(30, tol=0.02), P=u.bar_(10, env=(9, 11)),
                stroke=u.mm_(5))
-    p.report()  # every input and output, in units
-    p = p.tweak(F=1000) # F -> A -> D: D = 35.68 mm ±0.02
-    p.tweak(D=u.mm_(32), swept=u.cc_(5)) # stroke = 6.217 mm
+    p = p.tweak(F=1000)                 # F -> A -> D = 35.68 mm ±0.02
+    p.report()                          # every input and output, in units
 
-Systems nest: annotate a field with a System subclass, or return one from a calc.
-Every name-taking method accepts a dotted path through the tree:
+Systems nest, by annotating a field with a System subclass or returning one from
+a `calc`. Every name-taking method takes a dotted path through the tree, like
+`rig.tweak({"piston.P": u.bar_(10.5)})`.
 
-    class Rig(System):
-        piston: Piston
-        count: int
-        F = calc(u.kN, lambda s: s.count * s.piston.F)
-
-    r = Rig(piston=p, count=4)
-    r["piston.A"]               # fetch, also r.fetch("piston.A")
-    r.display("piston.F")       # "1000 N"
-    r.unit("piston.D")          # mm
-    r.tweak({"piston.P": u.bar_(10.5)})   # rebuilds piston, then rig
-    r.report()                  # all members, flattened with dots
-
-Inputs may carry spreads (see `spec`) for `variation`, `corners`, and a robust
-`optimise`; `sweep` and `grid` explore the design.
-
-A part is an output declared as a System, with a setter that writes it back to
-the inputs, e.g. a seal auto-sized from a slot:
-
-    seal = calc(PistonSeal, lambda s: ..., lambda s, seal: dict(slot=...))
-
-`resolved()` writes every part back, so the design's choices become fixed
-inputs with their tolerances. Statistics always run on it, so they vary the
-parts as made rather than re-choosing them. Declare what a design must meet in
-`requirements()`; `verify()` checks it, and `optimise` keeps to it.
+Inputs may carry spreads (see `spec`) for `variation`, `corners`, and `optimise`
+against worst-case requirements. `sweep` and `grid` explore the design. A part is
+an output declared as a System, with a setter that writes it back to the inputs
+(like a seal auto-sized from a slot). `resolved()` writes every part back as
+fixed inputs with their tolerances, and statistics always run on it. Declare what
+a design must meet in `requirements()`, which `verify()` checks and `optimise`
+keeps to.
 """
 
 import ast
@@ -113,7 +86,7 @@ else: # For editor/type-checker support.
 
 
 class _hybridmethod:
-    """ Bound to the instance when called on one, else to the class. """
+    # Bound to the instance when called on one, else to the class.
     def __init__(self, func):
         self.func = func
     def __get__(self, obj, objtype=None):
@@ -135,14 +108,16 @@ class System:
 
     @classmethod
     def inputs(cls, deep=False):
-        """ Names of independent inputs. """
+        """ Returns the names of the independent inputs. If `deep`, includes
+        sub-systems' as dotted paths. """
         if deep:
             return tuple(n.path for n in _tree(cls, include_outputs=False))
         return tuple(f.name for f in dataclasses.fields(cls))
 
     @classmethod
     def outputs(cls, deep=False):
-        """ Names of dependent outputs. """
+        """ Returns the names of the dependent outputs. If `deep`, includes
+        sub-systems' as dotted paths. """
         if deep:
             return tuple(n.path for n in _tree(cls) if n.dependent)
         names = {}
@@ -156,22 +131,24 @@ class System:
 
     @classmethod
     def parameters(cls, deep=False):
-        """ Names of all inputs and outputs. """
+        """ Returns the names of all inputs and outputs. If `deep`, includes
+        sub-systems' as dotted paths. """
         if deep:
             return tuple(n.path for n in _tree(cls))
         return _declaration_order(cls)
 
     @classmethod
     def settable(cls, deep=False):
-        """ Names of all inputs and all outputs with a setter. """
+        """ Returns the names of all inputs, and of outputs with a setter. If
+        `deep`, includes sub-systems' as dotted paths. """
         if deep:
             return tuple(n.path for n in _tree(cls) if n.settable)
         return tuple(n for n in cls.parameters() if cls._settable_here(n))
 
     @classmethod
     def parts(cls, views=False):
-        """ Names of settable outputs declared as a System. If `views`, also
-        includes non-settables. """
+        """ Returns the names of settable outputs declared as a System. If
+        `views`, also includes ones without a setter. """
         return tuple(n for n in cls.outputs() if _system_type_of(cls, n)
                      and (views or cls._settable_here(n)))
 
@@ -187,7 +164,8 @@ class System:
     ### GETTING #################################################################
 
     def fetch(self, name):
-        """ Value at a dotted path, e.g. `s.fetch("load.F")`. """
+        """ Returns the value at a dotted path, e.g. `s.fetch("load.F")`
+        =`s.load.F`, for when the path is a string. """
         x = self
         for part in name.split("."):
             x = getattr(x, part)
@@ -196,9 +174,10 @@ class System:
 
     @_hybridmethod
     def unit(self_or_cls, name):
-        """ Display unit of a parameter, or None if it isn't annotated (or is a
-        System). On an instance, sub-system types come from the values; on the
-        class, from annotations, like the listings. """
+        """ Returns the display unit of a parameter, or None if it isn't
+        annotated (or is a System). On an instance, sub-system types come from
+        the values. On the class, they come from annotations, like the listings.
+        """
         if not isinstance(self_or_cls, type):
             owner, leaf = self_or_cls._resolve(name)
             return _unit_obj_of(type(owner), leaf)
@@ -218,15 +197,15 @@ class System:
 
     def tweak(self, _changes=None, /, **kwchanges):
         """
-        Return a copy with the given inputs or settable outputs changed. Note
-        these changes are applied in-order. Setters may themselves return other
-        settable outputs, not just inputs. Names may be dotted paths into sub-
-        systems, through inputs or settable outputs.
+        Returns a copy with the given inputs or settable outputs changed. The
+        changes apply in order. Setters may themselves return other settable
+        outputs, not just inputs. Names may be dotted paths into sub-systems,
+        through inputs or settable outputs.
         """
         return self._tweak({**(_changes or {}), **kwchanges})
 
     def _tweak(self, changes, prefix=""):
-        """ `tweak`, with `prefix` the path down to this system, for errors. """
+        # `tweak`, with `prefix` the path down to this system, for errors.
         system = self
         for name, value in changes.items():
             head, _, rest = name.partition(".")
@@ -235,7 +214,7 @@ class System:
                 raise AttributeError(f"{where} has no parameter {head!r}")
             alias = getattr(getattr(type(system), head, None), "alias", None)
             if alias is not None:
-                # An alias: tweak what it names instead (spreads included).
+                # An alias, so tweak what it names instead (spreads included).
                 system = system._tweak({alias + name[len(head):]: value},
                                        prefix)
                 continue
@@ -289,9 +268,9 @@ class System:
 
     def solve(self, param, metric, target, bracket=None, *, max_expand=40):
         """
-        Return a copy with `param` adjusted so `metric` == `target`. Without a
-        `bracket` (lo, hi), steps outward from the current value until the error
-        changes sign (geometrically for positive params), then refines with
+        Returns a copy with `param` adjusted so `metric` == `target`. Without a
+        `bracket` `(lo, hi)`, steps outward from the current value until the
+        error changes sign (geometrically for positive params), then refines with
         Brent's method.
         """
         from scipy.optimize import brentq
@@ -328,23 +307,24 @@ class System:
                  method="global", polish=True, seed=None, maxiter=100,
                  popsize=15, tol=1e-3, workers=1, verbose=True):
         """
-        Minimise (or maximise) `metric` over bounded `params`, subject to bounds
-        on other metrics. Returns an Optimum.
+        Returns the `Optimum` of `metric`, minimised (or maximised) over bounded
+        `params`, subject to bounds on other metrics.
 
-        params      : {path: (lo, hi)} in SI, or (lo, hi, "log") to search on
-                      a log scale (for ranges spanning decades). Any settable
-                      path; one with a spread keeps it, recentred.
-        constraints : {metric: (lo, hi)}, either side None for unbounded.
-                      Default: `self.requirements()`; {} for none.
-        method      : "global" = differential evolution, then a Nelder-Mead
-                      polish. "local" = Nelder-Mead from the current system.
-        tol         : the global search stops once every member is feasible
-                      and the metric spread is within `tol` (relative),
-                      else after `maxiter` generations.
-        workers     : >1 (or -1 for all cores) evaluates in parallel processes.
+            params       {path: (lo, hi)} in SI, or (lo, hi, "log") to search
+                         on a log scale (for ranges spanning decades). Any
+                         settable path. One with a spread keeps it, recentred.
+            constraints  {metric: (lo, hi)}, either side None for unbounded.
+                         Default `self.requirements()`, or {} for none.
+            method       "global" is differential evolution, then a
+                         Nelder-Mead polish. "local" is Nelder-Mead from the
+                         current system.
+            tol          the global search stops once every member is
+                         feasible and the metric spread is within `tol`
+                         (relative), else after `maxiter` generations.
+            workers      >1 (or -1 for all cores) evaluates in parallel.
 
-        Feasibility first: any feasible design beats every infeasible one, and
-        infeasible ones rank by total relative violation. Params are searched
+        Feasibility comes first. Any feasible design beats every infeasible one,
+        and infeasible ones rank by total relative violation. Params are searched
         over [0, 1] internally, so mm and N/mm bounds behave alike.
         """
         from scipy.optimize import differential_evolution, minimize
@@ -444,10 +424,10 @@ class System:
 
     def resolved(self):
         """
-        This design with its choices made: each System input resolved, then each
-        part written back through its setter (an auto-sized part becomes a fixed
-        one, with its tolerances). Nominal values are unchanged. Statistics run
-        on this, so they vary the parts as made.
+        Returns this design with its choices made. Each System input is resolved,
+        then each part is written back through its setter (an auto-sized part
+        becomes a fixed one, with its tolerances). Nominal values are unchanged.
+        Statistics run on this, so they vary the parts as made.
         """
         system = self.tweak({n: r for n in self.inputs()
                              if isinstance(v := getattr(self, n), System)
@@ -460,10 +440,10 @@ class System:
 
     def requirements(self):
         """
-        What the design must meet, as {metric: (lo, hi)} (either side None): a
-        rule on a nominal value, or a `corner` for a worst case. Includes each
-        sub-system's (System inputs and parts), under its path. Extend with
-        `super().requirements() | {...}`.
+        Returns what the design must meet, as `{metric: (lo, hi)}` (either side
+        None). Each is a rule on a nominal value, or a `corner` for a worst case.
+        Includes each sub-system's (System inputs and parts), under its path.
+        Extend with `super().requirements() | {...}`.
         """
         cls, reqs = type(self), Requirements()
         # TODO: why not just parameters? why muddy the "part" concept with
@@ -476,7 +456,8 @@ class System:
         return reqs
 
     def verify(self, reqs=None):
-        """ Each requirement's value, σ margin, and whether it's met. """
+        """ Returns a `Verification`, with each requirement's value, σ margin,
+        and whether it's met. """
         if reqs is None:
             reqs = self.requirements()
         return Verification(self,
@@ -488,13 +469,15 @@ class System:
     ### SPREADS #################################################################
 
     def spreads(self):
-        """ {path: Tol or Env} of every input with a spread, once resolved. """
+        """ Returns `{path: Tol or Env}` of every input with a spread, once
+        resolved. """
         return {n.path: v for n in _tree(self.resolved(),
                                          include_outputs=False)
                 if isinstance(v := getattr(n.owner, n.leaf), Spread)}
 
     def unassessed(self):
-        """ Paths of float inputs with no spread yet, once resolved. """
+        """ Returns the paths of float inputs with no spread yet, once resolved.
+        """
         return tuple(n.path for n in _tree(self.resolved(),
                                            include_outputs=False)
                      if isinstance(v := getattr(n.owner, n.leaf), float)
@@ -506,12 +489,13 @@ class System:
 
     def variation(self, metric, *, rel_step=0.01):
         """
-        How `metric` varies over the Tol inputs. Each Tol is moved to its limits
-        with the others at their means, giving its contribution to the sd, its
-        share of the variance, and how non-linear `metric` is across its band.
-        Also lists the unassessed inputs that `metric` responds to, by its change
-        for +-`rel_step` of each (0 skips this). Envs stay at their nominal:
-        tweak them first to look elsewhere. Runs on the resolved system.
+        Returns a `Variation` of how `metric` varies over the Tol inputs. Each
+        Tol is moved to its limits with the others at their means, giving its
+        contribution to σ, its share of the variance, and how non-linear `metric`
+        is across its band. Also lists the unassessed inputs that `metric`
+        responds to, by its change for ±`rel_step` of each (0 skips this). Envs
+        stay at their nominal, so tweak them first to look elsewhere. Runs on the
+        resolved system.
         """
         space = _Space(self, metric)
         mid = space.measure(space.base)
@@ -538,7 +522,7 @@ class System:
             h = rel_step * abs(x)
             d = (space.measure(space.base, {path: x + h})
                  - space.measure(space.base, {path: x - h})) / 2 if h \
-                else math.nan # zero: no relative step to take
+                else math.nan # zero has no relative step to take
             if d != 0:
                 responds[path] = d
         return Variation(space.system, space.metric,
@@ -548,13 +532,13 @@ class System:
     def corners(self, metric, worst="min", *, k=3.0, limits=False, step=1.0,
                 max_iter=20, check=0, seed=None):
         """
-        The worst case of `metric` at `k` sigma. Over every corner of the Env
-        limits, finds the most probable combination of Tols that's `k` standard
-        deviations from their means (inverse FORM, by HL-RF steps of `step`
-        sigma), and evaluates it on the real system.
+        Returns the `Corners` worst case of `metric` at `k`σ. Over every corner
+        of the Env limits, finds the most probable combination of Tols that's
+        `k`σ from their means (inverse FORM, by HL-RF steps of `step`σ), and
+        evaluates it on the real system.
 
-        With `limits`, every Tol goes to the limit that worsens `metric` instead
-        (the absolute worst case). With `check` > 0, draws that many random Tol
+        If `limits`, every Tol goes to the limit that worsens `metric` instead
+        (the absolute worst case). If `check` > 0, draws that many random Tol
         samples at the worst Env corner and counts how many are worse (Monte
         Carlo). Runs on the resolved system.
         """
@@ -592,9 +576,9 @@ class System:
                 space.evals)
 
     def extents(self, name, k=3.0, limits=False, fmt=None, printed=False):
-        """ (min, max) of the given (dotted) parameter at `k` sigma, or with
-        every Tol at its limit, each at its worst Env corner. Printed in its
-        units. """
+        """ Returns `(min, max)` of a (dotted) parameter at `k`σ, or with every
+        Tol at its limit, each at its worst Env corner. If `printed`, also prints
+        them in its units. """
         lo, hi = (corner(name, worst, k=k, limits=limits)(self)
                   for worst in ("min", "max"))
         if printed:
@@ -609,8 +593,7 @@ class System:
     ### EXPLORING ###############################################################
 
     def sweep(self, param, values, *metrics):
-        """ Evaluates `metrics` at all `values` of `param`, and returns a Sweep
-        object. """
+        """ Returns a `Sweep` of `metrics` at each of `values` of `param`. """
         values = np.asarray(values, dtype=float)
         metrics = {m.name: m for m in map(Metric.of, metrics)}
         data = {name: np.full(len(values), math.nan) for name in metrics}
@@ -621,8 +604,8 @@ class System:
         return Sweep(self, param, values, data, metrics)
 
     def grid(self, param_x, values_x, param_y, values_y, metric):
-        """ Evaluates `metric` over a 2D grid of two params, and returns a Grid
-        object. Each point sets `param_y` first, then `param_x`. """
+        """ Returns a `Grid` of `metric` over `values_x` by `values_y`. Each
+        point sets `param_y` first, then `param_x`. """
         metric = Metric.of(metric)
         vx = np.asarray(values_x, dtype=float)
         vy = np.asarray(values_y, dtype=float)
@@ -640,7 +623,7 @@ class System:
     ### DISPLAYING ##############################################################
 
     def display(self, name, fmt=None):
-        """ Returns a string of the given (dotted) parameter in its units. """
+        """ Returns a (dotted) parameter as text in its units. """
         owner, leaf = self._resolve(name)
         value = getattr(owner, leaf)
         if isinstance(value, System):
@@ -648,9 +631,9 @@ class System:
         return show(value, type(owner).unit(leaf), fmt)
 
     def report(self, outputs=True, printed=True):
-        """ Every parameter in the tree, flattened to dotted paths, in
-        declaration order. Dependants (and anything under one) marked with -.
-        """
+        """ Prints every parameter in the tree, flattened to dotted paths, in
+        declaration order, or returns the text if not `printed`. Dependent
+        outputs (and anything under one) are marked with -. """
         rows = []
         for n in _tree(self, outputs):
             if n.view is not None:
@@ -678,10 +661,10 @@ class System:
 
 
 
-    ### HELPERS #################################################################
+    ### INTERNALS ###############################################################
 
     def _resolve(self, name):
-        """ (owning system, leaf name) of a dotted path. """
+        # (owning system, leaf name) of a dotted path.
         parent, _, leaf = name.rpartition(".")
         owner = self.fetch(parent) if parent else self
         if not isinstance(owner, System):
@@ -695,8 +678,8 @@ class System:
 ### PROPERTIES ##################################################################
 
 class output(property):
-    """ A property with a display unit. Cached per instance by default. An
-    alias has `alias`: the path it names. """
+    """ A property with a display unit. Cached per instance by default. An alias
+    has `alias`, the path it names. """
 
     def __init__(self, fget=None, fset=None, fdel=None, doc=None, *,
                  unit=None, cache=True, alias=None):
@@ -712,8 +695,8 @@ class output(property):
     def __get__(self, obj, objtype=None):
         if obj is None or not self.cache or self.name is None:
             return super().__get__(obj, objtype)
-        # No try/except: computing inside an except block chains a KeyError
-        # onto every error raised by a (nested) getter.
+        # No try/except, since computing inside an except block chains a
+        # KeyError onto every error raised by a (nested) getter.
         d = obj.__dict__
         if self.name not in d:
             d[self.name] = self.fget(obj)
@@ -732,22 +715,23 @@ class output(property):
         return self._copy(fset=fset)
 
 def alias(unit, alias, *, doc=None):
-    """ Another name for the parameter `alias`. Tweaking it tweaks `alias`,
-    spreads included. """
+    """ Returns another name for the parameter `alias`. Tweaking it tweaks
+    `alias`, spreads included. """
     return output(lambda s: s.fetch(alias), lambda s, v: {alias: v},
                   doc=doc or f"Alias of {alias}.", unit=unit, cache=False,
                   alias=alias)
 
 def computed(unit):
-    """ Caching and unit annotation. """
+    """ Returns a decorator that caches a getter and gives it `unit`. """
     return lambda fget: output(fget, unit=unit)
 
 def calc(unit, fget, fset=None, *, cache=True, doc=None):
-    """ An output from a getter (and optional setter), with a display unit. """
+    """ Returns an output from a getter (and optional setter), with a display
+    unit. """
     return output(fget, fset, doc=doc, unit=unit, cache=cache)
 
 def derived(unit, source, derive, inverse=None, *, cache=True, doc=None):
-    """ An output computed from only one input. """
+    """ Returns an output computed from only one input, `source`. """
     fset = (lambda s, v: {source: inverse(v)}) if inverse else None
     return calc(unit, lambda s: derive(s.fetch(source)), fset, cache=cache,
             doc=doc)
@@ -757,9 +741,9 @@ def derived(unit, source, derive, inverse=None, *, cache=True, doc=None):
 
 class Metric:
     """
-    Something measurable on a system: a dotted path, or a function
-    f(system) -> float. Anything that takes a metric takes either, or a
-    Metric, which can also carry a display unit and a name:
+    Something measurable on a system, as a dotted path or a function `f(system)
+    -> float`. Anything that takes a metric takes either, or a Metric, which can
+    also carry a display unit and a name.
 
         ratio = Metric(lambda s: s.margin_open / s.cyl.F, name="ratio")
 
@@ -769,7 +753,7 @@ class Metric:
 
     Calling one on a system measures it (nan if the system is unrealisable).
     """
-    delta = False # values are differences: scaled, never offset
+    delta = False # values are differences (scaled, never offset)
 
     def __init__(self, source, unit=None, name=None):
         if isinstance(source, Metric) or not (isinstance(source, str)
@@ -782,7 +766,7 @@ class Metric:
 
     @classmethod
     def of(cls, metric):
-        """ `metric` as a Metric: a path or function is wrapped. """
+        """ Returns `metric` as a Metric, wrapping a path or function. """
         return metric if isinstance(metric, Metric) else cls(metric)
 
     @property
@@ -795,12 +779,13 @@ class Metric:
 
     @property
     def path(self):
-        """ The dotted path measured: the source path, else (a function) the
-        name. """
+        """ The dotted path measured, which is the source path, or the name for a
+        function. """
         return self.source if isinstance(self.source, str) else self.name
 
     def unit_on(self, system):
-        """ Display Unit on `system`: the one given, else a path's own. """
+        """ Returns the display Unit on `system`, which is the one given, else a
+        path's own. """
         if self.unit is not None:
             return unit_obj_of(self.unit)
         if isinstance(self.source, str):
@@ -811,7 +796,8 @@ class Metric:
         return None
 
     def measure(self, system):
-        """ The value on `system` as a float, nan if it's unrealisable. """
+        """ Returns the value on `system` as a float, nan if it's unrealisable.
+        """
         if system is None:
             return math.nan
         try:
@@ -827,13 +813,14 @@ class Metric:
         return self.source(system)
 
     def show(self, value, system, fmt=None):
-        """ A value of this metric as text, in its unit on `system`. """
+        """ Returns a value of this metric as text, in its unit on `system`. """
         if not math.isfinite(value):
             return str(value)
         return show(value, self.unit_on(system), fmt, delta=self.delta)
 
     def axis(self, system):
-        """ Axis label, and SI -> display conversion, on `system`. """
+        """ Returns the axis label, and SI -> display conversion, on `system`.
+        """
         unit = self.unit_on(system)
         if unit is None:
             return self.name, (lambda x: x)
@@ -841,7 +828,7 @@ class Metric:
         return f"{self.name} [{unit.symbol}]", conv
 
     def _kwargs(self):
-        """ Constructor arguments: identity, pickling and equality. """
+        # Constructor arguments, for identity, pickling, and equality.
         return dict(source=self.source, unit=self.unit, name=self._name)
     def __eq__(self, other):
         return type(self) is type(other) and self._kwargs() == other._kwargs()
@@ -860,15 +847,15 @@ class Metric:
         return (_build, (type(self), self._kwargs()))
 
 def metric(unit=None, name=None):
-    """ Decorator: a function f(system) -> float as a Metric. """
+    """ Returns a decorator making a function `f(system) -> float` a Metric. """
     return lambda func: Metric(func, unit, name)
 
 
 class corner(Metric):
     """
-    A metric: the value `System.corners` finds for `metric`, taking the same
-    arguments. By default the `k`-sigma statistical bound at the worst Env
-    corner; with `limits`, every Tol at its own limit. Cached per system;
+    A metric of the value `System.corners` finds for `metric`, taking the same
+    arguments. By default it's the `k`σ statistical bound at the worst Env
+    corner. If `limits`, every Tol is at its own limit. Cached per system, and
     `.result(system)` gives the full Corners.
     """
     def __init__(self, metric, worst="min", *, k=3.0, limits=False,
@@ -899,7 +886,7 @@ class corner(Metric):
         return self.of.unit_on(system)
 
     def result(self, system):
-        """ The Corners analysis behind the value. """
+        """ Returns the Corners analysis behind the value. """
         return _cached(system, self, lambda: system.corners(self.of,
                 self.worst, k=self.k, limits=self.limits, step=self.step,
                 max_iter=self.max_iter))
@@ -914,7 +901,7 @@ class corner(Metric):
 
 
 class _FromVariation(Metric):
-    """ A metric read from `System.variation` of another. """
+    # A metric read from `System.variation` of another.
     stat = None # the Variation attribute
 
     def __init__(self, metric):
@@ -932,8 +919,8 @@ class _FromVariation(Metric):
         return self.of.unit_on(system)
 
     def result(self, system):
-        """ The Variation analysis behind the value, shared by mean and
-        sd. """
+        """ Returns the Variation analysis behind the value, shared by `mean` and
+        `sd`. """
         return _cached(system, ("variation", self.of),
                        lambda: system.variation(self.of, rel_step=0))
 
@@ -944,8 +931,8 @@ class _FromVariation(Metric):
         return dict(metric=self.of)
 
 class mean(_FromVariation):
-    """ A metric: `metric`'s expected value as the Tols scatter, Envs at
-    nominal (as `System.variation`). Cached per system, shared with sd. """
+    """ A metric of `metric`'s expected value as the Tols scatter, with Envs at
+    nominal (as `System.variation`). Cached per system, shared with `sd`. """
     stat = "mean"
 
     @property
@@ -953,18 +940,20 @@ class mean(_FromVariation):
         return self.of.delta
 
 class sd(_FromVariation):
-    """ A metric: `metric`'s standard deviation as the Tols scatter, Envs at
-    nominal (as `System.variation`). Cached per system, shared with mean. """
+    """ A metric of `metric`'s standard deviation as the Tols scatter, with Envs
+    at nominal (as `System.variation`). Cached per system, shared with `mean`.
+    """
     stat = "sd"
     delta = True
 
 
 class _WorstSigma(Metric):
     """
-    A metric: the smallest σ margin over a system's requirements that are
-    corners (nominal ones have none: keep them as constraints), at least 0 when
-    they all pass. Filter which requirements count as `Requirements` does.
-    Maximise it for the design furthest from failing, or closest to passing:
+    A metric of the smallest σ margin over a system's requirements that are
+    corners, at least 0 when they all pass. Nominal ones have no σ margin, so
+    keep them as constraints. Filter which requirements count as `Requirements`
+    does. Maximise it for the design furthest from failing, or closest to
+    passing.
 
         s.optimise(worst_sigma.without("tube_seal"), params,
                    s.requirements().nominal(), maximise=True)
@@ -989,11 +978,11 @@ class _WorstSigma(Metric):
         return None
 
     def without(self, *paths):
-        """ This, ignoring requirements at or under `paths` too. """
+        """ Returns this, ignoring requirements at or under `paths` too. """
         return type(self)(self.without_paths + paths, self.only_paths)
 
     def only(self, *paths):
-        """ This, counting only requirements at or under `paths`. """
+        """ Returns this, counting only requirements at or under `paths`. """
         return type(self)(self.without_paths, paths)
 
     def _value(self, system):
@@ -1013,7 +1002,7 @@ worst_sigma = _WorstSigma()
 
 
 class _Sub(Metric):
-    """ A sub-system's metric: `metric` measured on the system at `path`. """
+    # A sub-system's metric, which is `metric` measured on the system at `path`.
     def __init__(self, at, metric):
         self.at = at
         self.of = Metric.of(metric)
@@ -1041,14 +1030,13 @@ class _Sub(Metric):
 
 
 def _cached(system, key, compute):
-    """ `compute()`, cached on the (immutable) `system`, as outputs are. """
     cache = system.__dict__.setdefault("_metric_cache", {})
     if key not in cache:
         cache[key] = compute()
     return cache[key]
 
 def _named(func):
-    """ What `func`'s module holds under its name, else None. """
+    # What `func`'s module holds under its name, else None.
     module = sys.modules.get(getattr(func, "__module__", None))
     obj = module
     for part in getattr(func, "__qualname__", "<>").split("."):
@@ -1056,14 +1044,12 @@ def _named(func):
     return obj
 
 def _import(module, qualname):
-    """ The object named `qualname` in `module` (for unpickling). """
     obj = importlib.import_module(module)
     for part in qualname.split("."):
         obj = getattr(obj, part)
     return obj
 
 def _build(cls, kwargs):
-    """ cls(**kwargs) (for unpickling). """
     return cls(**kwargs)
 
 
@@ -1073,10 +1059,10 @@ def _build(cls, kwargs):
 
 class Requirements(dict):
     """
-    {Metric: (lo, hi)}, as `System.requirements` gives: a plain dict (so
-    `optimise` takes it), keyed by Metric, with filters on each metric's
-    `path` (its dotted source path, under any sub-system; a function metric's
-    leaf is its name). A path matches itself and everything below it:
+    `{Metric: (lo, hi)}`, as `System.requirements` gives. It's a plain dict (so
+    `optimise` takes it), keyed by Metric, with filters on each metric's `path`
+    (its dotted source path under any sub-system, where a function metric's leaf
+    is its name). A path matches itself and everything below it.
 
         reqs.without("tube_seal")               # all of one sub-system
         reqs.without("outer_seal.ID_stretch")   # its stretch, both sides
@@ -1087,17 +1073,18 @@ class Requirements(dict):
         super().__init__((Metric.of(m), b) for m, b in dict(items).items())
 
     def without(self, *paths):
-        """ Those whose path is not at or under any of `paths`. """
+        """ Returns those whose path is not at or under any of `paths`. """
         return Requirements({m: b for m, b in self.items()
                              if not _under(m.path, paths)})
 
     def only(self, *paths):
-        """ Those whose path is at or under one of `paths`. """
+        """ Returns those whose path is at or under one of `paths`. """
         return Requirements({m: b for m, b in self.items()
                              if _under(m.path, paths)})
 
     def nominal(self):
-        """ Those checked at nominal (not a `corner`): no σ margin. """
+        """ Returns those checked at nominal (not a `corner`), which have no σ
+        margin. """
         return Requirements({m: b for m, b in self.items()
                              if not isinstance(_leaf(m), corner)})
 
@@ -1114,19 +1101,17 @@ def _under(path, prefixes):
     return any(path == p or path.startswith(p + ".") for p in prefixes)
 
 def _leaf(m):
-    """ The metric inside any sub-system wrappers. """
+    # The metric inside any sub-system wrappers.
     while isinstance(m, _Sub):
         m = m.of
     return m
 
 def _sigma(system, m, lo, hi):
-    """
-    σ margin of requirement `m` in [lo, hi]: the sigma at which its bound is
-    reached (from the middle: Tols at their means, at the worst Env corner),
-    less the `k` it's required at. Positive passes with that to spare, negative
-    fails. Linear from the `k`-sigma worst, so exact for a linear metric. None
-    for a requirement checked at nominal.
-    """
+    # σ margin of requirement `m` in `[lo, hi]`. It's the σ at which its bound is
+    # reached from the middle (Tols at their means, at the worst Env corner),
+    # less the `k` it's required at. Positive passes with that to spare, and
+    # negative fails. Linear from the `k`σ worst, so exact for a linear metric.
+    # None for a requirement checked at nominal.
     while isinstance(m, _Sub):
         try:
             system = system.fetch(m.at)
@@ -1160,11 +1145,12 @@ class Verification:
 
     @property
     def failed(self):
-        """ {Metric: (lo, hi, value)} of every requirement not met. """
+        """ `{Metric: (lo, hi, value)}` of every requirement not met. """
         return {m: r for m, r in self.results.items() if _violation(*r) > 0}
 
     @property
     def ok(self):
+        """ True if every requirement is met. """
         return not self.failed
 
     def summary(self):
@@ -1193,7 +1179,7 @@ class _Objective:
         self.cache = {}
 
     def to_params(self, x):
-        """ {path: SI value} at unit-cube point `x`. """
+        # {path: SI value} at unit-cube point `x`.
         out = {}
         for (path, (lo, hi, is_log)), xi in zip(self.specs.items(), x):
             xi = min(max(float(xi), 0.0), 1.0)
@@ -1201,7 +1187,7 @@ class _Objective:
         return out
 
     def to_unit(self, system):
-        """ The unit-cube point of `system`'s params (clipped to bounds). """
+        # The unit-cube point of `system`'s params (clipped to bounds).
         x = []
         for path, (lo, hi, is_log) in self.specs.items():
             p = Metric.of(path).measure(system)
@@ -1215,7 +1201,7 @@ class _Objective:
         return np.array(x)
 
     def evaluate(self, x):
-        """ (score, metric value, {metric: (lo, hi, value)}), cached. """
+        # (score, metric value, {metric: (lo, hi, value)}), cached.
         key = tuple(np.round(np.asarray(x, dtype=float), 12))
         if key not in self.cache:
             s = _try_tweak(self.system, self.to_params(x))
@@ -1281,8 +1267,8 @@ class Optimum:
 
 
 def _constraint_table(system, constraints, header="constraint", notes=None):
-    """ Table of {Metric: (lo, hi, value)}: value, requirement, ok, and any
-    `notes` {Metric: text} as a last column. """
+    # Table of {Metric: (lo, hi, value)}, with value, requirement, ok, and any
+    # `notes` {Metric: text} as a last column.
     rows = []
     for m, (lo, hi, v) in constraints.items():
         need = ("" if lo is None else f"{m.show(lo, system)} <= ") + "x" \
@@ -1293,13 +1279,13 @@ def _constraint_table(system, constraints, header="constraint", notes=None):
     return table(rows, [header, "value", "required", ""]
                  + (["σ margin"] if notes else []))
 
-# Relative slack at a bound (absolute, in SI, at a bound of 0): float noise in a
+# Relative slack at a bound (absolute, in SI, at a bound of 0). Float noise in a
 # derived value (~1e-16 relative) mustn't fail a design that's on its limit.
 BOUND_SLACK = 1e-9
 
 def _violation(lo, hi, value):
-    """ Total relative violation of lo <= value <= hi (0 if satisfied, or
-    within BOUND_SLACK). """
+    # Total relative violation of lo <= value <= hi (0 if satisfied, or within
+    # BOUND_SLACK).
     if not math.isfinite(value):
         return 1e3
     v = 0.0
@@ -1310,9 +1296,9 @@ def _violation(lo, hi, value):
     return v if v > BOUND_SLACK else 0.0
 
 def _assess(system, metric, constraints, sign):
-    """ Score for minimisation: sign*metric if feasible, else _INFEASIBLE
-    plus the total violation. Returns (score, metric value,
-    {Metric: (lo, hi, value)}). """
+    # Score for minimisation, which is sign*metric if feasible, else _INFEASIBLE
+    # plus the total violation. Returns (score, metric value, constraints) with
+    # constraints as {Metric: (lo, hi, value)}.
     value = metric.measure(system)
     cons = {m: (lo, hi, m.measure(system))
             for m, (lo, hi) in constraints.items()}
@@ -1322,7 +1308,7 @@ def _assess(system, metric, constraints, sign):
     score = sign*value if viol == 0.0 else _INFEASIBLE + viol
     return score, value, cons
 
-# Score offset for infeasible designs: any feasible score beats it.
+# Score offset for infeasible designs, so any feasible score beats it.
 _INFEASIBLE = 1e9
 
 
@@ -1330,9 +1316,9 @@ _INFEASIBLE = 1e9
 ### STATISTICS ##################################################################
 
 class _Space:
-    """ The Tol inputs of a system as independent standard normals (z = 0 is
-    every Tol at its mean), and `metric` measured over them. Works on the
-    resolved system (`self.system`). """
+    # The Tol inputs of a system as independent standard normals (z = 0 is every
+    # Tol at its mean), and `metric` measured over them. Works on the resolved
+    # system (`self.system`).
 
     def __init__(self, system, metric):
         system = self.system = system.resolved()
@@ -1352,12 +1338,12 @@ class _Space:
         return self.metric.measure(system)
 
     def values(self, z):
-        """ {path: value} of every Tol at standard normal `z`. """
+        # {path: value} of every Tol at standard normal `z`.
         return {p: t.at(zi) for (p, t), zi in zip(self.tols.items(), z)}
 
     def gradient(self, system, z, value, step):
-        """ d metric / dz by central differences, or one-sided where a probe
-        is unrealisable (`value` is the metric at `z`). """
+        # d metric / dz by central differences, or one-sided where a probe is
+        # unrealisable (`value` is the metric at `z`).
         g = np.empty(len(z))
         for i in range(len(z)):
             dz = np.zeros(len(z))
@@ -1377,10 +1363,10 @@ class _Space:
         return g
 
     def form(self, system, sign, k, step, max_iter):
-        """ (value, z, values, iterations, converged) at the most probable
-        point with |z| = k that minimises sign*metric. HL-RF steps, halved
-        whenever one fails to worsen the metric (as bounded distributions
-        make plain HL-RF oscillate). """
+        # (value, z, values, iterations, converged) at the most probable point
+        # with |z| = k that minimises sign*metric. HL-RF steps, halved whenever
+        # one fails to worsen the metric (as bounded distributions make plain
+        # HL-RF oscillate).
         z = np.zeros(len(self.tols))
         value = self.measure(system, self.values(z))
         g = self.gradient(system, z, value, step)
@@ -1396,7 +1382,7 @@ class _Space:
             if np.linalg.norm(new - z) < 1e-3 * k:
                 return value, z, self.values(z), i, True
             new_value = self.measure(system, self.values(new))
-            if math.isnan(new_value): # unrealisable: as bad as it gets
+            if math.isnan(new_value): # unrealisable is as bad as it gets
                 return new_value, new, self.values(new), i, True
             if i == 1 or sign*new_value < sign*value:
                 z, value = new, new_value
@@ -1406,8 +1392,8 @@ class _Space:
         return value, z, self.values(z), max_iter, False
 
     def limits(self, system, sign):
-        """ (value, z, values, 1, True) with every Tol at the limit that
-        worsens sign*metric, judged by the slope at the means. """
+        # (value, z, values, 1, True) with every Tol at the limit that worsens
+        # sign*metric, judged by the slope at the means.
         z = np.zeros(len(self.tols))
         g = self.gradient(system, z, self.measure(system, self.values(z)),
                           1.0)
@@ -1429,17 +1415,18 @@ class Variation:
     tols: dict = dataclasses.field(repr=False) # path -> (contribution,
                                                #   share, non-linearity)
     responds: dict = dataclasses.field(repr=False) # unassessed path ->
-                                                   #   change for +-rel_step
+                                                   #   change for ±rel_step
     rel_step: float = dataclasses.field(repr=False)
     evals: int = dataclasses.field(repr=False)
 
 
-    # Non-linearity within a band worth flagging: the quadratic part of the
+    # Non-linearity within a band worth flagging, as the quadratic part of the
     # change across the band, relative to the linear part.
     _NONLINEAR = 0.1
 
     def ranked(self):
-        """ (path, contribution, share, non-linearity), largest share first. """
+        """ Returns `(path, contribution, share, non-linearity)`, largest share
+        first. """
         return sorted(((p, *v) for p, v in self.tols.items()),
                       key=lambda r: -np.nan_to_num(r[2], nan=np.inf))
 
@@ -1481,7 +1468,7 @@ class Variation:
 @dataclasses.dataclass(eq=False)
 class Corners:
     """ Result of `System.corners`. """
-    system: System # the resolved system analysed: `point`'s paths are its
+    system: System # the resolved system analysed (`point`'s paths are its)
     metric: Metric
     worst: str # "min" or "max"
     k: float
@@ -1501,13 +1488,13 @@ class Corners:
 
     @property
     def point(self):
-        """ {path: value} of every spread input at the worst point, as paths
-        on `system`. """
+        """ `{path: value}` of every spread input at the worst point, as paths on
+        `system`. """
         return self.envs | {p: v for p, (_, v) in self.tols.items()}
 
     def build(self):
-        """ The worst build: `system` tweaked to `point` (spreads kept,
-        recentred). """
+        """ Returns the worst build, which is `system` tweaked to `point`
+        (spreads kept, recentred). """
         return self.system.tweak(self.point)
 
     def summary(self):
@@ -1569,8 +1556,8 @@ class Sweep:
         print(self.summary())
 
     def plot(self, axes=None, label=None):
-        """ One subplot per metric. Pass axes from a previous plot (and a
-        `label`) to overlay. """
+        """ Plots one subplot per metric, and returns the axes. Pass `axes` from
+        a previous plot (and a `label`) to overlay. """
         import matplotlib.pyplot as plt
         names = list(self.data)
         if axes is None:
@@ -1615,7 +1602,7 @@ class Grid:
     Z: np.ndarray = dataclasses.field(repr=False) # metric, indexed [y, x]
 
     def plot(self, ax=None, levels=20, contours=(0.0,)):
-        """ Filled contours of the metric. `contours` are drawn as labelled
+        """ Plots filled contours of the metric. `contours` are drawn as labelled
         lines, e.g. 0 to show where a margin runs out. """
         import matplotlib.pyplot as plt
         if ax is None:
@@ -1656,8 +1643,8 @@ def _is_system_type(t):
 
 @cache
 def _declared(cls, name):
-    """ What a parameter is declared as: its field annotation, its output's
-    unit, or its getter's return annotation. """
+    # What a parameter is declared as (its field annotation, its output's unit,
+    # or its getter's return annotation).
     if name in cls.inputs():
         return typing.get_type_hints(cls, include_extras=True).get(name)
     attr = getattr(cls, name, None)
@@ -1670,7 +1657,7 @@ def _declared(cls, name):
 
 @cache
 def _system_type_of(cls, name):
-    """ The System subclass a parameter is declared as, else None. """
+    # The System subclass a parameter is declared as, else None.
     hint = _declared(cls, name)
     return hint if _is_system_type(hint) else None
 
@@ -1680,8 +1667,8 @@ def _unit_obj_of(cls, name):
     return None if _is_system_type(hint) else unit_obj_of(hint)
 
 def _carry(old, new):
-    """ The value to store over input `old`: a plain number keeps old's
-    spread (recentred), Bare drops it, anything else is stored as given. """
+    # The value to store over input `old`. A plain number keeps old's spread
+    # (recentred), Bare drops it, and anything else is stored as given.
     if isinstance(new, Bare):
         return float(new)
     if isinstance(old, Spread) and isinstance(new, numbers.Real) \
@@ -1705,9 +1692,9 @@ class _Node(typing.NamedTuple):
 
 def _tree(target, include_outputs=True, prefix="", dependent=False,
           settable=True, chain=()):
-    """ Yields a _Node per parameter below `target`, depth-first in
-    declaration order. On an instance, sub-systems come from the values; on
-    a class, from the annotations. """
+    # Yields a _Node per parameter below `target`, depth-first in declaration
+    # order. On an instance, sub-systems come from the values. On a class, they
+    # come from the annotations.
     live = isinstance(target, System)
     cls = type(target) if live else target
     chain += (cls,)
@@ -1721,7 +1708,7 @@ def _tree(target, include_outputs=True, prefix="", dependent=False,
         nest = sub is not None and _nests(is_input, live, sub, chain)
         child = sub
         if live and (is_input or hint is None or nest):
-            # Inputs are free to read; outputs are only evaluated when
+            # Inputs are free to read. Outputs are only evaluated when
             # undeclared or nested into, so declared views never run.
             try:
                 child = getattr(target, name)
@@ -1738,9 +1725,8 @@ def _tree(target, include_outputs=True, prefix="", dependent=False,
                              sett, chain)
 
 def _nests(is_input, live, sub, chain):
-    """ Whether to descend into sub-system type `sub`. A live input always
-    nests: a frozen tree can't loop. Otherwise a type already above is a
-    view. """
+    # Whether to descend into sub-system type `sub`. A live input always nests,
+    # since a frozen tree can't loop. Otherwise a type already above is a view.
     return (is_input and live) or sub not in chain
 
 @cache
@@ -1750,7 +1736,7 @@ def _declaration_order(cls):
         try:
             tree = ast.parse(textwrap.dedent(inspect.getsource(klass)))
         except (OSError, TypeError, SyntaxError):
-            continue # no source (builtins, REPL): fall back below
+            continue # no source (builtins, REPL), so fall back below
         for node in tree.body[0].body:
             if (isinstance(node, ast.AnnAssign) and
                     isinstance(node.target, ast.Name)):
@@ -1770,7 +1756,7 @@ def _declaration_order(cls):
 _BAD = (ValueError, ArithmeticError)
 
 def _try_tweak(system, changes):
-    """ `system.tweak(changes)`, or None if it makes an invalid system. """
+    # `system.tweak(changes)`, or None if it makes an invalid system.
     try:
         return system.tweak(changes)
     except _BAD:
@@ -1778,9 +1764,9 @@ def _try_tweak(system, changes):
 
 def _bracket(error, p0, e0, max_expand, limits=(-math.inf, math.inf), note="",
              growth=1.5):
-    """ Step outward from p0 in both directions, clamped to `limits`, until the
-    error changes sign. Returns (lo, hi): the last same-sign point and the first
-    opposite-sign one. """
+    # Step outward from p0 in both directions, clamped to `limits`, until the
+    # error changes sign. Returns (lo, hi), the last same-sign point and the
+    # first opposite-sign one.
     last = {+1: p0, -1: p0}
     step = abs(p0) or 1.0
     for k in range(1, max_expand + 1):

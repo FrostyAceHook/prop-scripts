@@ -1,17 +1,11 @@
 """
-Standard O-ring sizes, as `OringSize` systems whose ID and CS carry the
-catalogue tolerances as Tol spreads (+-3 sigma).
+Standard O-ring sizes, as `OringSize` systems whose ID and CS carry the catalogue
+tolerances as Tol spreads (±3σ). The catalogues are BS1806 (`BS1806`) and the
+Finer ranges (`FINER_BS`, `FINER_METRIC`).
 
-BS1806: British Standard imperial sizes 001-475 (the same dash numbers and
-dimensions as AS568). Source: BS1806 / AS568A table as published by Sealing
-Australia (sealingaustralia.com.au/oring-sizing), inch columns. BS1806 itself
-is superseded by BS ISO 3601-1, which keeps these sizes.
-
-FINER_BS, FINER_METRIC: the Viton 75 ranges of Finer Power Transmissions
-("Seagull" brand, sold by Industrial Shed, AIMS and others). Sources: Finer
-catalogue 4.1.43-49 "BS Series Viton O-Rings" (finerpt.com) and Finer catalogue
-pp 39-43 "Metric Viton Series" (as hosted by AIMS Industrial). Metric codes are
-mor<ID>x<CS>.
+    bs1806(214)                 # by BS1806 / AS568 dash number
+    finer("mor28x2")            # by Finer code
+    OringSize.custom(ID, CS)    # non-catalogue, typical tolerances [m]
 """
 
 from math import isfinite
@@ -30,7 +24,7 @@ MATCH_TOL = u.mm_(0.01)
 
 
 class OringSize(System):
-    """ An O-ring: nominal ID and CS, each a Tol for its tolerance. """
+    """ An O-ring, as nominal ID and CS, each a Tol for its tolerance. """
     ID: u.mm
     CS: u.mm
 
@@ -42,9 +36,10 @@ class OringSize(System):
 
     @classmethod
     def custom(cls, ID, CS):
-        """ A non-catalogue size [m], with typical tolerances. """
-        # Fitted to AS568 and metric catalogues (within ~15%):
-        # +-(0.13 mm + 0.6% of ID) and +-(0.05 mm + 1.5% of CS).
+        """ Returns a non-catalogue size of `ID` x `CS` [m], with typical
+        tolerances. """
+        # Fitted to AS568 and metric catalogues (within ~15%), as
+        # ±(0.13 mm + 0.6% of ID) and ±(0.05 mm + 1.5% of CS).
         return cls(ID=u.tol(ID, 0.13e-3 + 0.006*ID),
                    CS=u.tol(CS, 0.05e-3 + 0.015*CS))
 
@@ -57,7 +52,7 @@ class OringSize(System):
 
     @computed(None)
     def ref(self):
-        """ Catalogue reference with this ID x CS, else None. """
+        """ Catalogue reference with this `ID` x `CS`, else None. """
         for ref, size in _CATALOGUE:
             if abs(size.ID - self.ID) <= MATCH_TOL \
                     and abs(size.CS - self.CS) <= MATCH_TOL:
@@ -73,8 +68,16 @@ class OringSize(System):
         return f"<OringSize {self}>"
 
 
+
+### BS1806 ######################################################################
+
+# British Standard imperial sizes 001..475 (the same dash numbers and dimensions
+# as AS568). Sourced from the BS1806 / AS568A table as published by Sealing
+# Australia (sealingaustralia.com.au/oring-sizing), inch columns. BS1806 itself
+# is superseded by BS ISO 3601-1, which keeps these sizes.
+
 # Cross-section [in] and its tolerance [in] for each series (first digit of
-# the dash number); 001-003 are the only exceptions.
+# the dash number). The only exceptions are 001..003.
 _SERIES_CS = {
     "0": (0.070, 0.003),
     "1": (0.103, 0.003),
@@ -189,9 +192,8 @@ BS1806 = tuple(_BS_BY_REF.values())
 
 
 def bs1806(ref):
-    """
-    Look up a BS1806 size by dash number: 214, "214", "BS214" or "BS 214".
-    """
+    """ Returns the BS1806 size with dash number `ref`, as an int or a string
+    with or without "BS" (like 214, "214", "BS214", or "BS 214"). """
     key = str(ref).upper().replace(" ", "").removeprefix("BS").removeprefix("-")
     key = f"BS{int(key):03d}"
     try:
@@ -200,76 +202,104 @@ def bs1806(ref):
         raise KeyError(f"{ref!r} is not a BS1806 size") from None
 
 
-# ---- Finer Power Transmissions (Seagull) --------------------------------------
 
-# BS series stocked in Viton: 001-050, 102-178, 201-284, 309-350, 425-475.
+### FINER #######################################################################
+
+# The Viton 75 ranges of Finer Power Transmissions ("Seagull" brand, sold by
+# Industrial Shed, AIMS, and others). Sourced from Finer catalogue 4.1.43-49 "BS
+# Series Viton O-Rings" (finerpt.com) and Finer catalogue pp 39-43 "Metric Viton
+# Series" (as hosted by AIMS Industrial). Metric codes are mor<ID>x<CS>.
+
+# BS series stocked in Viton (001..050, 102..178, 201..284, 309..350, 425..475).
 _FINER_BS_BY_REF = {ref: s for ref, s in _BS_BY_REF.items()
                     if not 350 < int(ref[2:]) < 425}
 FINER_BS = tuple(_FINER_BS_BY_REF.values())
 
-# Metric: ID [mm], CS [mm], ID tolerance [mm]. CS tolerance follows from CS.
+# Metric sizes, as ID [mm], CS [mm], and ID tolerance [mm]. CS tolerance follows
+# from CS.
 _FINER_CS_TOL = {1: 0.07, 1.5: 0.08, 1.6: 0.08, 2: 0.08, 3: 0.09, 4: 0.10,
         5: 0.13, 6: 0.15}
 _FINER_METRIC = """
-1x1 .12    1x2 .12    1.5x1.5 .12  1.5x1 .12  2x1.5 .13  2x1 .13   2x2 .13
-2.5x2 .13  3x1.5 .14  3x1 .14    3x2 .14    3x3 .14    3.5x1 .14  4x1.5 .14
-4x1 .14    4x2 .14   4x3 .14    4x4 .14    5x1.5 .15  5x1 .15   5x2 .15
-5x3 .15   5.1x1.6 .15  5.5x2 .15  6x1.5 .15  6x1 .15   6x2 .15    6x3 .15
-6x4 .15    6.5x1 .16  6.5x2 .16  7x1.5 .16  7x1 .16    7x2 .16    7x3 .16
-8x1.5 .16 8x1 .16    8x2 .16    8x3 .16    8x4 .16    9x1.5 .17  9x1 .17
-9x2 .17    9x3 .17    9.5x2 .17  10x1.5 .17 10x1 .17   10x2 .17   10x3 .17
-10x4 .17   10.5x1 .18 10.5x3 .18 11x1.5 .18 11x1 .18   11x2 .18   11x3 .18
-11.5x1 .19  12x1 .19  12x2 .19   12x3 .19   12x4 .19
-12.5x1.5 .19  12.5x1 .19  12.5x2 .19  12.5x3 .19  13x1.5 .19  13x1 .19
-13x2 .19   13x3 .19   13.5x1 .19  13.5x2 .19  13.5x3 .19  14x1.5 .19
-14x1 .19   14x2 .19   14x3 .19   14x4 .19   14.1x1.6 .19  14.5x1 .20
-14.5x2 .20 14.5x3 .20 15x1.5 .20 15x1 .20   15x2 .20   15x3 .20
-15.1x1.6 .20  16x1.5 .20  16x1 .20  16x2 .20  16x3 .20  16x4 .20
-17x1.5 .21 17x1 .21   17x2 .21   17x3 .21   17.5x2 .21 17.5x3 .21
-18x1.5 .21 18x1 .21   18x2 .21   18x3 .21   18x4 .21  18.5x1.5 .22
-18.5x2 .22 19x1.5 .22 19x1 .22   19x2 .22   19x3 .22   19.5x3 .22
-20x1.5 .22 20x1 .22   20x2 .22   20x3 .22   20x4 .22   21x1.5 .23
-21x2 .23   21x3 .23   21.5x3 .23 22x1.5 .24 22x1 .24   22x2 .24   22x3 .24
-22x4 .24   23x1.5 .24 23x1 .24   23x2 .24   23x3 .24   24x1.5 .24 24x1 .24
-24x2 .24   24x3 .24   24x4 .24   25x1.5 .25 25x1 .25   25x2 .25   25x3 .25
-26x1.5 .26 26x2 .26   26x3 .26   26x4 .26  27x1.5 .26  27x2 .26  27x3 .26
-27.5x3 .26 28x1.5 .28 28x2 .28   28x3 .28  28x4 .28   29x1.5 .29 29x2 .29
-29x3 .29   30x1.5 .29 30x2 .29   30x3 .29   30x4 .29   30x5 .29   31x1.5 .31
-31x3 .31   32x1.5 .32 32x2 .32   32x3 .32   32x4 .32   32x5 .32   33x1.5 .32
-33x2 .32   33x3 .32   34x1.5 .33 34x2 .33   34x3 .33   34x4 .33   34x5 .33
-35x1.5 .34 35x3 .34   35.5x3 .34 36x1.5 .35 36x2 .35   36x3 .35   36x4 .35
-36x5 .35   37x1.5 .36 37x2 .36   37x3 .36   38x1.5 .36 38x2 .36   38x3 .36
-38x4 .36   38x5 .36   39x1.5 .37 39x2 .37   39x3 .37   39.5x3 .37 40x1.5 .38
-40x2 .38   40x3 .38  40x4 .38   40x5 .38   41x1.5 .39 41x2 .39   41x3 .39
-42x1.5 .40 42x2 .40   42x3 .40   42x4 .40   42x5 .40   43x1.5 .40 43x2 .40
-43x3 .40   44x2 .41   44x3 .41   44x4 .41   44x5 .41   44.5x3 .41 45x1.5 .42
-45x2 .42   45x3 .42   46x1.5 .43 46x2 .43   46x3 .43  46x4 .43   46x5 .43
-47x1.5 .44 47x2 .44   47x3 .44   48x1.5 .44 48x2 .44   48x3 .44   48x4 .44
-48x5 .44   49x1.5 .45 49x2 .45   49x3 .45   49.5x3 .45 50x1.5 .46 50x2 .46
-50x3 .46   50x4 .46   50x5 .46   50x6 .48   51x2 .47   51x3 .47   52x2 .47
-52x3 .47   52x4 .47   52x5 .47   53x2 .48   53x3 .48   54x2 .50   54x3 .50
-54x4 .50   54x5 .50   54.5x3 .50  55x2 .50  55x3 .50  55x6 .52   56x2 .51
-56x3 .51   56x4 .51   57x2 .52   57x3 .52   58x2 .52   58x3 .52   58x4 .52
-58x5 .52   59x2 .54   59x3 .54   59.5x3 .54 60x2 .54   60x3 .54   60x4 .54
-60x5 .54   60x6 .55   62x2 .55   62x3 .55  62x4 .55   62x5 .55   64x2 .58
-64x3 .58   64x4 .58   64x5 .58   65x6 .58   66x2 .59   66x3 .59   66x4 .59
-66x5 .59   68x2 .61   68x3 .61   68x4 .61   68x5 .61   70x2 .62   70x3 .62
-70x4 .62   70x5 .62   70x6 .62   72x2 .63   72x3 .63   72x4 .63   72x5 .63
-74x2 .65   74x3 .65   74x4 .65   74x5 .65  75x6 .65   76x2 .66   76x3 .66
-76x4 .66   76x5 .66   78x2 .67   78x3 .67   78x4 .67   78x5 .67   80x2 .69
-80x3 .69   80x4 .69   80x5 .69   80x6 .69   82x2 .70   82x3 .70   82x4 .70
-82x5 .70   84x2 .72   84x3 .72   84x4 .72   84x5 .72   85x6 .72   86x2 .73
-86x3 .73   86x4 .73   86x5 .73   88x3 .74   88x4 .74   88x5 .74   90x2 .76
-90x3 .76   90x4 .76   90x5 .76   90x6 .76   92x2 .77   92x3 .77   92x4 .77
-92x5 .77   94x2 .78   94x4 .78   94x5 .78   95x3 .79  95x6 .79   96x2 .80
-96x4 .80   96x5 .80   98x2 .81   98x3 .81  98x4 .81   98x5 .81   100x2 .82
-100x3 .82  100x4 .82 100x5 .82  100x6 .82  105x3 .86  105x4 .86  105x5 .86
-105x6 .86  110x3 .89  110x4 .89 110x5 .89 110x6 .89  115x3 .93  115x4 .93
-115x5 .93  115x6 .93  120x3 .96  120x4 .96  120x5 .96  120x6 .96  125x3 .99
-125x4 .99  125x5 .99 125x6 .99  130x3 1.03 130x4 1.03 130x5 1.03 130x6 1.03
-135x3 1.06 135x4 1.06 135x5 1.06 135x6 1.06 140x3 1.09 140x4 1.09
-140x5 1.09 140x6 1.09 145x3 1.13 145x4 1.13 145x5 1.13 145x6 1.13
-150x3 1.16 150x4 1.16 150x5 1.16 150x6 1.16
+1x1      .12    1x2      .12    1.5x1.5  .12    1.5x1    .12    2x1.5    .13
+2x1      .13    2x2      .13    2.5x2    .13    3x1.5    .14    3x1      .14
+3x2      .14    3x3      .14    3.5x1    .14    4x1.5    .14    4x1      .14
+4x2      .14    4x3      .14    4x4      .14    5x1.5    .15    5x1      .15
+5x2      .15    5x3      .15    5.1x1.6  .15    5.5x2    .15    6x1.5    .15
+6x1      .15    6x2      .15    6x3      .15    6x4      .15    6.5x1    .16
+6.5x2    .16    7x1.5    .16    7x1      .16    7x2      .16    7x3      .16
+8x1.5    .16    8x1      .16    8x2      .16    8x3      .16    8x4      .16
+9x1.5    .17    9x1      .17    9x2      .17    9x3      .17    9.5x2    .17
+10x1.5   .17    10x1     .17    10x2     .17    10x3     .17    10x4     .17
+10.5x1   .18    10.5x3   .18    11x1.5   .18    11x1     .18    11x2     .18
+11x3     .18    11.5x1   .19    12x1     .19    12x2     .19    12x3     .19
+12x4     .19    12.5x1.5 .19    12.5x1   .19    12.5x2   .19    12.5x3   .19
+13x1.5   .19    13x1     .19    13x2     .19    13x3     .19    13.5x1   .19
+13.5x2   .19    13.5x3   .19    14x1.5   .19    14x1     .19    14x2     .19
+14x3     .19    14x4     .19    14.1x1.6 .19    14.5x1   .20    14.5x2   .20
+14.5x3   .20    15x1.5   .20    15x1     .20    15x2     .20    15x3     .20
+15.1x1.6 .20    16x1.5   .20    16x1     .20    16x2     .20    16x3     .20
+16x4     .20    17x1.5   .21    17x1     .21    17x2     .21    17x3     .21
+17.5x2   .21    17.5x3   .21    18x1.5   .21    18x1     .21    18x2     .21
+18x3     .21    18x4     .21    18.5x1.5 .22    18.5x2   .22    19x1.5   .22
+19x1     .22    19x2     .22    19x3     .22    19.5x3   .22    20x1.5   .22
+20x1     .22    20x2     .22    20x3     .22    20x4     .22    21x1.5   .23
+21x2     .23    21x3     .23    21.5x3   .23    22x1.5   .24    22x1     .24
+22x2     .24    22x3     .24    22x4     .24    23x1.5   .24    23x1     .24
+23x2     .24    23x3     .24    24x1.5   .24    24x1     .24    24x2     .24
+24x3     .24    24x4     .24    25x1.5   .25    25x1     .25    25x2     .25
+25x3     .25    26x1.5   .26    26x2     .26    26x3     .26    26x4     .26
+27x1.5   .26    27x2     .26    27x3     .26    27.5x3   .26    28x1.5   .28
+28x2     .28    28x3     .28    28x4     .28    29x1.5   .29    29x2     .29
+29x3     .29    30x1.5   .29    30x2     .29    30x3     .29    30x4     .29
+30x5     .29    31x1.5   .31    31x3     .31    32x1.5   .32    32x2     .32
+32x3     .32    32x4     .32    32x5     .32    33x1.5   .32    33x2     .32
+33x3     .32    34x1.5   .33    34x2     .33    34x3     .33    34x4     .33
+34x5     .33    35x1.5   .34    35x3     .34    35.5x3   .34    36x1.5   .35
+36x2     .35    36x3     .35    36x4     .35    36x5     .35    37x1.5   .36
+37x2     .36    37x3     .36    38x1.5   .36    38x2     .36    38x3     .36
+38x4     .36    38x5     .36    39x1.5   .37    39x2     .37    39x3     .37
+39.5x3   .37    40x1.5   .38    40x2     .38    40x3     .38    40x4     .38
+40x5     .38    41x1.5   .39    41x2     .39    41x3     .39    42x1.5   .40
+42x2     .40    42x3     .40    42x4     .40    42x5     .40    43x1.5   .40
+43x2     .40    43x3     .40    44x2     .41    44x3     .41    44x4     .41
+44x5     .41    44.5x3   .41    45x1.5   .42    45x2     .42    45x3     .42
+46x1.5   .43    46x2     .43    46x3     .43    46x4     .43    46x5     .43
+47x1.5   .44    47x2     .44    47x3     .44    48x1.5   .44    48x2     .44
+48x3     .44    48x4     .44    48x5     .44    49x1.5   .45    49x2     .45
+49x3     .45    49.5x3   .45    50x1.5   .46    50x2     .46    50x3     .46
+50x4     .46    50x5     .46    50x6     .48    51x2     .47    51x3     .47
+52x2     .47    52x3     .47    52x4     .47    52x5     .47    53x2     .48
+53x3     .48    54x2     .50    54x3     .50    54x4     .50    54x5     .50
+54.5x3   .50    55x2     .50    55x3     .50    55x6     .52    56x2     .51
+56x3     .51    56x4     .51    57x2     .52    57x3     .52    58x2     .52
+58x3     .52    58x4     .52    58x5     .52    59x2     .54    59x3     .54
+59.5x3   .54    60x2     .54    60x3     .54    60x4     .54    60x5     .54
+60x6     .55    62x2     .55    62x3     .55    62x4     .55    62x5     .55
+64x2     .58    64x3     .58    64x4     .58    64x5     .58    65x6     .58
+66x2     .59    66x3     .59    66x4     .59    66x5     .59    68x2     .61
+68x3     .61    68x4     .61    68x5     .61    70x2     .62    70x3     .62
+70x4     .62    70x5     .62    70x6     .62    72x2     .63    72x3     .63
+72x4     .63    72x5     .63    74x2     .65    74x3     .65    74x4     .65
+74x5     .65    75x6     .65    76x2     .66    76x3     .66    76x4     .66
+76x5     .66    78x2     .67    78x3     .67    78x4     .67    78x5     .67
+80x2     .69    80x3     .69    80x4     .69    80x5     .69    80x6     .69
+82x2     .70    82x3     .70    82x4     .70    82x5     .70    84x2     .72
+84x3     .72    84x4     .72    84x5     .72    85x6     .72    86x2     .73
+86x3     .73    86x4     .73    86x5     .73    88x3     .74    88x4     .74
+88x5     .74    90x2     .76    90x3     .76    90x4     .76    90x5     .76
+90x6     .76    92x2     .77    92x3     .77    92x4     .77    92x5     .77
+94x2     .78    94x4     .78    94x5     .78    95x3     .79    95x6     .79
+96x2     .80    96x4     .80    96x5     .80    98x2     .81    98x3     .81
+98x4     .81    98x5     .81    100x2    .82    100x3    .82    100x4    .82
+100x5    .82    100x6    .82    105x3    .86    105x4    .86    105x5    .86
+105x6    .86    110x3    .89    110x4    .89    110x5    .89    110x6    .89
+115x3    .93    115x4    .93    115x5    .93    115x6    .93    120x3    .96
+120x4    .96    120x5    .96    120x6    .96    125x3    .99    125x4    .99
+125x5    .99    125x6    .99    130x3    1.03   130x4    1.03   130x5    1.03
+130x6    1.03   135x3    1.06   135x4    1.06   135x5    1.06   135x6    1.06
+140x3    1.09   140x4    1.09   140x5    1.09   140x6    1.09   145x3    1.13
+145x4    1.13   145x5    1.13   145x6    1.13   150x3    1.16   150x4    1.16
+150x5    1.16   150x6    1.16
 """
 
 
@@ -289,7 +319,8 @@ _FINER_BY_REF = _FINER_METRIC_BY_REF | _FINER_BS_BY_REF
 
 
 def finer(code):
-    """ Look up a Finer code: "mor28x2", or "BS214" (BS series). """
+    """ Returns the Finer size with `code`, which is a metric code (like
+    "mor28x2") or a BS code (like "BS214"). """
     key = str(code).casefold().replace(" ", "")
     if key.startswith("bs"):
         key = "BS" + key[2:]

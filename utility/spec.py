@@ -4,8 +4,8 @@ as `u`.
 
 Values are always stored and computed in SI. A unit annotation only says how a
 value is shown, and each alias is still a plain `float` to Python and type
-checkers. Each unit has a converter of the same name with a trailing
-underscore, taking a value in that unit to SI:
+checkers. Each unit has a converter of the same name with a trailing underscore,
+taking a value in that unit to SI.
 
     import spec as u
     class Pipe(System):
@@ -20,7 +20,8 @@ underscore, taking a value in that unit to SI:
     u.mm_(np.linspace(25, 35, 21))      # arrays too (without a spread)
 
 A spread is a subclassed `float` equal to its nominal value, so every getter
-works unchanged and arithmetic on one returns a plain float. Spreads mean:
+works unchanged and arithmetic on one returns a plain float. Spreads say how well
+a value is known.
 
     tol(x, ...)   statistical uncertainty.
     env(x, ...)   operating range.
@@ -28,17 +29,20 @@ works unchanged and arithmetic on one returns a plain float. Spreads mean:
     x             (a plain float) not yet assessed.
     bare(x)       tagged to tell `System.tweak` to drop a spread.
 
-A converter may also give the value a spread, written in its unit:
+A converter may also give the value a spread, written in its unit.
 
     u.mm_(30, tol=0)                    # exact
-    u.mm_(30, tol=0.02)                 # +-0.02 mm, statistical (+-3 sigma)
+    u.mm_(30, tol=0.02)                 # ±0.02 mm, statistical (±3σ)
     u.mm_(18.2, tol=(-0.05, 0.10))      # asymmetric offsets
     u.mm_(20, tol=(-0.020, -0.007))     # the nominal needn't be inside
-    u.N_mm_(25, tol=0.1, rel=True)      # +-10%
-    u.bar_(84, env=8.4)                 # +-8.4 bar, shifting
+    u.N_mm_(25, tol=0.1, rel=True)      # ±10%
+    u.mm_(30, tol=0.02, k=2)            # limits are ±2σ
+    u.mm_(30, tol=0.02, dist="uniform") # uniform, not normal
+    u.bar_(84, env=8.4)                 # ±8.4 bar, shifting
+    u.bar_(84, env=0.1, rel=True)       # ±10%, scaling
     u.bar_(84, env=(75.6, 92.4))        # fixed limits
 
-or in SI with `u.tol`, `u.env`, `u.exact` and `u.bare`.
+or in SI with `u.tol`, `u.env`, `u.exact`, and `u.bare`.
 """
 from __future__ import annotations
 
@@ -56,11 +60,11 @@ from typing import Annotated, Literal
 @dataclass(frozen=True)
 class Unit:
     """
-    Stores a display symbol and a scale+offset to allow displaying SI values.
-    SI_value = displayed_value * scale + offset.
+    A display symbol, with the scale and offset that take a displayed value to SI
+    (`si = displayed*scale + offset`).
 
-    Note that `offset`s make sense for absolute values. A difference value must
-    use the matching offset-free unit.
+    An `offset` only makes sense for absolute values. A difference must use the
+    matching offset-free unit.
     """
     symbol: str
     scale: float = 1.0
@@ -76,11 +80,11 @@ class Unit:
               iso286: str | None = None, iso2768: str | None = None,
               centred: bool = False, **options) -> float:
         """
-        Display value (in this unit) -> SI value. `tol` and `env` allow spread
-        creation also: see `Tol.create` and `Env.create`. A length can instead
-        take an ISO 286 class (`iso286="H7"`) as its tol, or an ISO 2768 general
-        tolerance class for a linear size (`iso2768="m"`, or "mK"). `centred`
-        puts the value in the centre of the band, with a symmetric tolerance.
+        Returns `value` (in this unit) in SI. `tol` and `env` give it a spread
+        (see `Tol.create` and `Env.create`). A length can instead take an ISO 286
+        class (`iso286="H7"`) as its tol, or an ISO 2768 general tolerance class
+        for a linear size (`iso2768="m"`, or "mK"). If `centred`, puts the value
+        in the centre of the band, with a symmetric tolerance.
         """
         if sum(x is not None for x in (tol, env, iso286, iso2768)) > 1:
             raise ValueError("give at most one of tol, env, iso286 or iso2768")
@@ -109,11 +113,11 @@ class Unit:
         return spread.centred() if centred else spread
 
     def from_si(self, si):
-        """ SI value -> display value. """
+        """ Returns SI `si` in this unit. """
         return (si - self.offset) / self.scale
 
 def unit_obj_of(alias):
-    """ Returns the Unit inside an annotation. """
+    """ Returns the `Unit` inside an annotation. """
     if isinstance(alias, Unit):
         return alias
     if typing.get_origin(alias) is Annotated:
@@ -125,9 +129,9 @@ def unit_obj_of(alias):
 
 class Converter:
     """
-    A unit's converter (`u.mm_` for `u.mm`): display value -> SI when called,
-    with an optional spread (see `Unit.to_si`), and SI -> display with
-    `from_si`.
+    A unit's converter (`u.mm_` for `u.mm`). Calling it takes a display value to
+    SI, with an optional spread (see `Unit.to_si`), and `from_si` takes SI back
+    to display.
     """
     __slots__ = ("unit",)
 
@@ -155,10 +159,10 @@ class Converter:
 
 def show(x, unit=None, fmt=None, *, delta=False, limits=False, nosym=False):
     """
-    SI `x` as text in `unit` (a Unit or an alias like `u.mm`), with its spread if
-    it has one. `fmt` formats each number (default 5 sig. figs). With `delta`, a
-    `x` is a difference, so unit will only be used for scaling. With `limits`, a
-    spread shows only its limits. Non-numbers give their repr.
+    Returns SI `x` as text in `unit` (a `Unit` or an alias like `u.mm`), with its
+    spread if it has one. `fmt` formats each number (default 5 sig. figs). If
+    `delta`, `x` is a difference, so `unit` only scales it. If `limits`, a spread
+    shows only its limits. Non-numbers give their repr.
     """
     if isinstance(x, bool) or not isinstance(x, numbers.Real):
         return repr(x)
@@ -177,13 +181,13 @@ def show(x, unit=None, fmt=None, *, delta=False, limits=False, nosym=False):
 
 class Spread(float):
     """
-    A float (`nominal`) carrying a band (`lo`&`hi`, lo <= hi). The band is
+    A float (`nominal`) carrying a band `lo..hi`, with `lo <= hi`. The band is
     anchored to the nominal one of three ways, which sets how it follows a new
-    nominal in `recentre` (as `System.tweak` does for a plain number):
+    nominal in `recentre` (as `System.tweak` does for a plain number).
 
-        "abs"    lo, hi are offsets from the nominal: the band shifts
-        "rel"    lo, hi are proportions of |nominal|: the band scales
-        "fixed"  lo, hi are fixed, absolute limits
+        "abs"    `lo`, `hi` are offsets from the nominal, so the band shifts
+        "rel"    `lo`, `hi` are proportions of |nominal|, so the band scales
+        "fixed"  `lo`, `hi` are fixed, absolute limits
     """
     __slots__ = ("_lo", "_hi", "_anchor")
 
@@ -209,7 +213,7 @@ class Spread(float):
 
     @property
     def limits(self):
-        """ (lo, hi) absolute. """
+        """ `(lo, hi)` as absolute limits. """
         if self._anchor == "fixed":
             return self._lo, self._hi
         nom = float(self)
@@ -218,7 +222,7 @@ class Spread(float):
 
     @property
     def offsets(self):
-        """ (lo, hi) as offsets from the nominal. """
+        """ `(lo, hi)` as offsets from the nominal. """
         lo, hi = self.limits
         return lo - float(self), hi - float(self)
 
@@ -229,11 +233,11 @@ class Spread(float):
 
 
     def recentre(self, nominal):
-        """ The same band around a new nominal, per its anchor. """
+        """ Returns the same band around a new `nominal`, per its anchor. """
         return type(self)(nominal, **self._state())
 
     def centred(self):
-        """ The same limits, with the nominal at the centre of the spread. """
+        """ Returns the same limits, with the nominal at the band's centre. """
         lo, hi = self.limits
         mid, half = (lo + hi)/2, (hi - lo)/2
         state = self._state()
@@ -266,7 +270,7 @@ class Spread(float):
         return f"{type(self).__name__}({float(self)!r}, {args})"
 
     def show(self, *args, **kwargs):
-        """ Alias for `show(self, *args, **kwargs)`. """
+        """ =`show(self, *args, **kwargs)`. """
         return show(self, *args, **kwargs)
 
     def _show(self, conv, scale, sym, fmt):
@@ -276,8 +280,8 @@ class Spread(float):
             return 100*self._lo, 100*self._hi, "%"
         return self._lo/scale, self._hi/scale, ""
     def _resolution(self, conv, fmt):
-        """ (nominal, lo, hi) converted, and the decimal places that resolve
-        the band: fixed limits are the band, else the offsets are. """
+        # (nominal, lo, hi) converted, and the decimal places that resolve the
+        # band. For fixed limits that's the limits, else the offsets.
         x, lo, hi = (conv(v) for v in (float(self), *self.limits))
         return x, lo, hi, (_places(fmt, lo, hi) if self._anchor == "fixed" else
                            _places(fmt, lo - x, hi - x))
@@ -288,10 +292,10 @@ class Spread(float):
 
 class Tol(Spread):
     """
-    A statistical tolerance: random part-to-part variation. Supports normal or
-    uniform distributions. The nominal is only the band's reference, so it may
-    sit outside, all statistics only care about the band. Allows an anchor of
-    'rel' or 'abs', not 'fixed'.
+    A statistical tolerance, for random part-to-part variation (normal or
+    uniform). The nominal is only the band's reference, so it may sit outside the
+    band. All statistics only care about the band. Takes a `"rel"` or `"abs"`
+    anchor, not `"fixed"`.
     """
     __slots__ = ("_k", "_dist")
 
@@ -312,21 +316,13 @@ class Tol(Spread):
                unit: Unit | None = None, rel: bool = False, k: float = 3.0,
                dist: Literal["normal", "uniform"] = "normal") -> "Tol":
         """
-        A statistical tolerance: random part-to-part variation. `value` and
-        `band` are in `unit`, or SI if None (as `u.tol`). Examples for mm:
+        Returns a statistical tolerance, for random part-to-part variation.
+        `value` and `band` are in `unit`, or SI if None (as `u.tol`). The module
+        docstring has examples.
 
-            u.mm_(30, tol=0.02)                 # +-0.02 mm
-            u.mm_(18.2, tol=(-0.05, 0.10))      # -0.05/+0.1 mm
-            u.mm_(20, tol=(-0.020, -0.007))     # nominal may be outside
-            u.mm_(30, tol=0)                    # exact
-            u.mm_(30, tol=0.1, rel=True)        # +-10%
-            u.mm_(30, tol=(-0.05, 0.1), rel=True) # -5%/+10%
-            u.mm_(30, tol=0.02, k=2)            # limits are +-2 sigma
-            u.mm_(30, tol=0.02, dist="uniform") # non-Normal distribution
-
-        `band` is +-x or (lo, hi) offsets from the nominal. With `rel`, they're
-        proportions of |nominal|. The limits are +-k standard deviations of a
-        "normal" distribution, or the edges of a "uniform" distribution.
+        `band` is ±x or `(lo, hi)` offsets from the nominal. If `rel`, they're
+        proportions of |nominal|. The limits are ±`k`σ of a "normal"
+        distribution, or the edges of a "uniform" distribution.
         """
         nominal = value if unit is None else unit.to_si(value)
         lo, hi = _band(band)
@@ -338,17 +334,17 @@ class Tol(Spread):
 
     @property
     def k(self):
-        """ Standard deviations at each limit (normal only). """
+        """ Number of σ at each limit (normal only). """
         return self._k
 
     @property
     def dist(self):
-        """ "normal" or "uniform" distribution shape. """
+        """ `"normal"` or `"uniform"` distribution shape. """
         return self._dist
 
     @property
     def is_exact(self):
-        """ Is there no uncertainty? """
+        """ True if there's no uncertainty. """
         return self._lo == self._hi
 
     @property
@@ -359,13 +355,13 @@ class Tol(Spread):
 
     @property
     def sd(self):
-        """ Standard deviation. """
+        """ Standard deviation, σ. """
         return self.width / (
             math.sqrt(12) if self._dist == "uniform" else 2*self._k
         )
 
     def at(self, z):
-        """ The value `z` standard deviations from the mean. """
+        """ Returns the value `z`σ from the mean. """
         if self._dist == "normal":
             return self.mean + z*self.sd
         lo, hi = self.limits
@@ -396,10 +392,10 @@ class Tol(Spread):
 
 class Env(Spread):
     """
-    An operating envelope: conditions the design must work across, so it's
-    analysed worst-case at its limits, never statistically. Allows any anchor.
-    The nominal is the typical operating point, and must lie within the limits.
-    Attempting to recentre outside limits raises ValueError.
+    An operating envelope, of conditions the design must work across. It's
+    analysed worst-case at its limits, never statistically. Takes any anchor. The
+    nominal is the typical operating point, and must lie within the limits.
+    Recentring outside the limits raises ValueError.
     """
     __slots__ = ()
 
@@ -418,15 +414,10 @@ class Env(Spread):
                anchor: Literal["abs", "rel", "fixed"] | None = None
                ) -> "Env":
         """
-        An operating envelope: the design must work across all of it. `value`
-        and `band` are in `unit`, or SI if None (as `u.env`). Examples for bar:
-
-            u.bar_(6, env=0.5)              # +-0.5 offset, shifts
-            u.bar_(6, env=0.1, rel=True)    # +-10% offset, scales
-            u.bar_(84, env=(75.6, 92.4))    # [75.6, 92.4] limits, fixed
-
-        If `anchor` is given (or the equivalent bool), re-centering behaviour is
-        locked to that anchor's meaning.
+        Returns an operating envelope, which the design must work across all of.
+        `value` and `band` are in `unit`, or SI if None (as `u.env`). The module
+        docstring has examples. If `anchor` is given (or the equivalent bool),
+        recentring is locked to that anchor's meaning.
         """
         if (abs + rel + fixed) > 1:
             raise ValueError("give at most one of abs, rel, and fixed")
@@ -469,7 +460,7 @@ class Env(Spread):
 
 
 class Bare(float):
-    """ Simple marker to tell `System.tweak` to drop any spread. """
+    """ Marker that tells `System.tweak` to drop any spread. """
     __slots__ = ()
     def __repr__(self):
         return f"bare({float(self)!r})"
@@ -479,11 +470,11 @@ tol = Tol.create
 env = Env.create
 
 def exact(value):
-    """ No uncertainty. """
+    """ Returns `value` as an exact `Tol`, with no uncertainty. """
     return Tol(value, 0.0, 0.0)
 
 def bare(value):
-    """ Tells `System.tweak` to drop any spread. """
+    """ Returns `value` tagged so `System.tweak` drops any spread. """
     return Bare(value)
 
 
@@ -530,8 +521,8 @@ def _resolved(x, places, fmt):
 
 def table(rows, header, indent="  "):
     """
-    Plain-text table with a header rule. First column left-aligned, the rest
-    right-aligned. Cells are converted with str().
+    Returns `rows` as a plain-text table, with a rule under `header`. The first
+    column is left-aligned, the rest right-aligned, and cells go through `str()`.
     """
     rows = [[str(c) for c in r] for r in rows]
     header = [str(c) for c in header]
@@ -545,7 +536,7 @@ def table(rows, header, indent="  "):
 
 
 def style_ax(ax):
-    """ Minor ticks, and major/minor gridlines. """
+    """ Adds minor ticks, and major and minor gridlines, to `ax`. """
     import matplotlib.ticker
     ax.xaxis.set_minor_locator(matplotlib.ticker.AutoMinorLocator())
     ax.yaxis.set_minor_locator(matplotlib.ticker.AutoMinorLocator())

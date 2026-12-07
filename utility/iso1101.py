@@ -1,43 +1,22 @@
 """
-ISO 1101 geometrical tolerances as signed inputs, for stack-ups in one plane.
-
-ISO 1101 gives no values: it defines the zone, of width t, that a toleranced
-feature must lie in for each characteristic, relative to its datums. Here each
-part's frame stands in for its datum system (z along its datum axis), and every
-lateral deviation is taken in one plane (the worst plane, where they all line
-up, as an arithmetic worst case assumes), signed +-y. A zone becomes Tol
-spreads on one of two toleranced features:
-
-    Axis    a derived feature, a cylinder's axis: its lateral offsets e0, e1 at
-            heights z0, z1 of its part's frame (the ends of the toleranced
-            length), and a lean (e1 - e0, about the middle) for a zone that
-            tilts it without moving it.
-    Face    an integral feature, a plane face: its lean (its tilt, as a rise
-            across `span`) and its form (how far it bumps up, or dips down,
-            from its mean plane).
-
-Each characteristic takes t from the tolerance frame (SI, like the rest of the
-framework), and unpacks into those features' inputs. Extra keywords go to the
-Tol (k, dist):
+ISO 1101 geometrical tolerances as signed `Tol` inputs, for worst-case stack-ups
+in one plane. Each characteristic takes the zone width `t` and unpacks into the
+inputs of an `Axis` (a cylinder's axis) or a `Face` (a plane face), each in its
+part's frame. Extra keywords go to the `Tol`.
 
     mm = u.mm_
-    Axis(z0=.., z1=.., **runout(mm(0.02)))           e0, e1 each within +-t/2
-    Axis(z0=.., z1=.., **perpendicularity(mm(0.1)))  lean within +-t
+    Axis(z0=.., z1=.., **runout(mm(0.02)))           # e0, e1 ±t/2
+    Axis(z0=.., z1=.., **perpendicularity(mm(0.1)))  # lean ±t
     Face(span=.., **parallelism(mm(0.1)), **flatness(mm(0.01)))
-                                                     lean +-t, form 0 to t/2
+    through([(z, centre, half_width), ...])          # (slack, b_lo, b_hi)
 
-For a feature with no frame, ISO 2768-2's general tolerance gives t, e.g.
-perpendicularity(iso2768.perpendicularity("K", mm(5))). An orientation zone
-bounds its feature's form too, so a flatness added to it counts that form
-twice (on the safe side). Material modifiers (ISO 2692's Ⓜ, Ⓛ) aren't covered.
-
-`through` finds the lines through a set of windows (a part guided in two
-bores), and `slacks` their play: assembly helpers, not ISO 1101 zones.
-Mirror-image builds are equally likely when every zone is symmetric, so the
-play follows misalignment one way only: its worst case over the zones is the
-true one, and unlike an absolute value it has a slope at the nominal, which
-`corners` needs. (Statistically each side fails about as often, so the chance
-of jamming is about twice one side's.)
+Each part's frame stands in for its datum system, with z along its datum axis.
+All lateral offsets are signed ±y in the one worst plane, where they line up. An
+untoleranced feature takes `t` from `iso2768`, e.g.
+`perpendicularity(iso2768.perpendicularity("K", mm(5)))`. An orientation zone
+also bounds form, so adding a flatness counts that form twice (safe side).
+ISO 2692 material modifiers aren't covered. `through` and `slacks` check a part
+guided in windows, like two bores. They aren't ISO 1101 zones.
 """
 
 import itertools
@@ -62,10 +41,12 @@ __all__ = (
 ZERO = u.exact(0.0)
 
 
+
+### FEATURES ####################################################################
+
 class Axis(System):
-    """ A cylinder's axis (a derived feature) in its part's frame: offsets at
-    z0 and z1, the ends of its toleranced length, plus a lean about the
-    middle. """
+    """ A cylinder's axis, as offsets `e0`, `e1` at the ends `z0`, `z1` of its
+    toleranced length, plus a `lean` about the middle. """
     z0: u.mm
     z1: u.mm
     e0: u.um = ZERO
@@ -76,14 +57,13 @@ class Axis(System):
         lambda s: (s.e1 - s.e0 + s.lean)/(s.z1 - s.z0))
 
     def at(self, z):
-        """ Offset at height `z`, extended past the ends. """
+        """ Returns the offset at height `z`, extended past the ends. """
         f = (z - self.z0)/(self.z1 - self.z0)
         return self.e0 + (self.e1 - self.e0)*f + self.lean*(f - 0.5)
 
 
 class Face(System):
-    """ A plane face (an integral feature): its rise across `span`, and its
-    form (>= 0). """
+    """ A plane face, with its `lean` across `span` and its `form` (>= 0). """
     span: u.mm
     lean: u.um = ZERO
     form: u.um = ZERO
@@ -91,37 +71,47 @@ class Face(System):
     slope = calc(u.deg, lambda s: s.lean/s.span)
 
 
+
+### ZONES #######################################################################
+
 def _zone(half, options):
     return u.tol(0.0, half, **options)
 
 def perpendicularity(t, **options):
-    """ An axis in a Ø t cylinder, or a face between two planes t apart,
-    square to the datum: lean +-t. """
+    """ Returns a `lean` of ±`t`, for an axis in a Ø `t` cylinder or a face
+    between two planes `t` apart, square to the datum. """
     return dict(lean=_zone(t, options))
 
 def parallelism(t, **options):
-    """ A face between two planes t apart (or an axis in a Ø t cylinder),
-    parallel to the datum: lean +-t. """
+    """ Returns a `lean` of ±`t`, for an axis in a Ø `t` cylinder or a face
+    between two planes `t` apart, parallel to the datum. """
     return dict(lean=_zone(t, options))
 
 def runout(t, **options):
-    """ Circular run-out t at every section, or total run-out t, about the
-    datum axis: the axis within t/2 of it, e0, e1 each +-t/2. """
+    """ Returns `e0`, `e1` each ±`t`/2, for circular or total run-out. """
     return dict(e0=_zone(t/2, options), e1=_zone(t/2, options))
 
 def flatness(t, **options):
-    """ A face between two parallel planes t apart: form 0 to t/2, its bump
-    and its dip from its mean plane (a magnitude: every face has both). """
+    """ Returns a `form` in `[0, t/2]`, the bump and dip off the mean plane. """
     return dict(form=u.tol(t/4, t/4, **options))
 
 
+
+### WINDOWS #####################################################################
+
 def slacks(windows):
     """
-    How much every window (z, centre, half-width) could shrink and still pass
-    a line y = a + b*z, for each three of them (the outer two against the
-    middle one, in height order), with misalignment toward +y: negative jams.
-    Each is linear in the windows, unlike their minimum, so `corners` finds
-    each one's worst case; a line passes them all if it passes each three.
+    Returns, for each three windows `(z, centre, half_width)` in height order,
+    how much all three could shrink and still pass one line `y = a + b*z`, with
+    misalignment toward +y. Negative jams.
+    - Each is linear in the windows, unlike their minimum, so `corners` finds
+      each one's worst case.
+    - A line passes every window if it passes each three.
+    - Misalignment goes one way only. Mirror-image builds are equally likely when
+      every zone is symmetric, so the worst case over the zones is still the true
+      one, and unlike an absolute value it has a slope at the nominal, which
+      `corners` needs. Statistically the chance of jamming is about twice this
+      side's.
     """
     windows = sorted(windows)
     out = []
@@ -134,13 +124,13 @@ def slacks(windows):
 
 def through(windows):
     """
-    Lines y = a + b*z through every window (z, centre, half-width), as
-    (slack, b_lo, b_hi): the least of `slacks`, and the range of slopes that
-    pass (nan if none do).
+    Returns `(slack, b_lo, b_hi)` for lines `y = a + b*z` through every window
+    `(z, centre, half_width)`. `slack` is the least of `slacks`, and `b_lo..b_hi`
+    is the range of slopes that pass (nan if none do).
     """
     windows = sorted(windows)
     slack = min(slacks(windows), default=math.inf)
-    # Slopes: the vertices of the feasible (a, b) region.
+    # The slopes are at the vertices of the feasible (a, b) region.
     lines = [(1.0, z, m + w) for z, m, w in windows] \
           + [(-1.0, -z, w - m) for z, m, w in windows] # p*a + q*b <= r
     eps = 1e-12

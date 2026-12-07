@@ -1,15 +1,43 @@
 """
-O-ring calculator, for friction as well as stretch/squeeze/gland analysis.
+O-ring calculator, for friction as well as stretch, squeeze, and gland analysis.
+A seal is a `PistonSeal`, `RodSeal`, `InternalFaceSeal`, or `ExternalFaceSeal`.
+It's built by hand, picked from the catalogue by `auto`, or made from a `Groove`
+or `AutoGroove` in an assembly.
 
-Tolerances are spreads on the inputs (see `spec`): the ring's come with its
-catalogue `OringSize`, the gland's are given (auto-sizing adds defaults), and
-the friction coefficients' scatter is one on `friction_level`. Toleranced
-ranges and requirements are 3-sigma FORM bounds from `System.corners`.
+    mm = u.mm_
+    rubber = dict(material="NBR", hardness=u.shoreA_(70, tol=5),
+                  lubricated=True)
 
-In an assembly, a radial seal's own parts are a `Groove` (sized by hand) or an
-`AutoGroove` (sized for its diameter when built); the assembly adds the sliding
-diameter and conditions. See `System.resolved` for how auto-sized seals are
-frozen for statistics.
+    # By hand, with every gland dimension given.
+    piston = PistonSeal(name="piston", oring=bs1806(214),
+            gland_ID=mm(26.0, tol=0.05), gland_OD=mm(32.0, tol=(0, 0.039)),
+            gland_Lz=mm(4.8, tol=(0, 0.1)), DP=u.bar_(6, env=(0, 10)),
+            **rubber)
+
+    # Auto-sized for a rod or bore diameter, or for the opening a face seal
+    # goes around.
+    rod = RodSeal.auto("rod", mm(12), squeeze=0.16, gland_fill=0.7,
+            DP=u.bar_(10), **rubber)
+    cover = InternalFaceSeal.auto("cover", mm(40), squeeze=0.2,
+            gland_fill=0.7, DP=u.bar_(10), **rubber)
+
+    # In an assembly, a Groove (sized by hand) or AutoGroove (sized when
+    # built) becomes a seal on the assembly's diameter.
+    class Actuator(System):
+        groove: Groove | AutoGroove
+        bore_D: u.mm
+        DP: u.bar
+        seal = calc(PistonSeal,
+                lambda s: s.groove.seal(PistonSeal, "piston", s.bore_D, DP=s.DP),
+                lambda s, seal: dict(groove=Groove.of(seal)))
+
+    piston.outline()
+
+Tolerances are spreads on the inputs (see `spec`). The ring's come with its
+catalogue `OringSize`, the gland's are given (auto-sizing adds defaults), and the
+friction coefficients' scatter is one on `friction_level`. Toleranced ranges and
+requirements are 3σ FORM bounds from `System.corners`. See `System.resolved` for
+how auto-sized seals are frozen for statistics.
 """
 
 from abc import ABC, abstractmethod
@@ -74,10 +102,9 @@ FRICTION = {
                       "breakaway": (0.20, 0.35, 0.50)},
 }
 
-# Friction level: a z-score of the coefficients' (log-normal) scatter, so LOW
-# and HIGH are the tabulated values, taken as +-3 sigma. SPREAD (the default)
-# is that scatter as a Tol (sd 1, limits LOW and HIGH); the others fix the
-# level.
+# Friction level, as a z-score of the coefficients' (log-normal) scatter, so LOW
+# and HIGH are the tabulated values, taken as ±3σ. SPREAD (the default) is that
+# scatter as a Tol (sd 1, limits LOW and HIGH). The others fix the level.
 _ZBOUND = 3.0
 class OringFriction: # exported on import *.
     LOW = u.exact(-_ZBOUND)
@@ -107,10 +134,10 @@ _GAP = {
 
 def extrusion_gap(DP, hardness, CS):
     """
-    Largest radial gap [m] an O-ring of `hardness` [Shore A] and `CS` [m]
-    holds against `DP` [Pa] without back-up rings; 0 means it needs them.
+    Returns the largest radial gap [m] an O-ring of `hardness` [Shore A] and `CS`
+    [m] holds against `DP` [Pa] without back-up rings, or 0 if it needs them.
     Stepped in pressure and CS (a CS within 0.1 mm over a step counts as that
-    step, so a 2 mm ring is a "2 mm" ring), linear in hardness (70-90).
+    step, so a 2 mm ring is a "2 mm" ring), linear in hardness (`70..90`).
     """
     col = next(i for i, edge in enumerate(_GAP_CS) if CS*1e3 <= edge + 0.1)
     def at(h):
@@ -139,8 +166,8 @@ def _shift_gland(s, MD):
 
 class Oring(System, ABC):
     """
-    Common geometry, material and force maths for an O-ring in a gland.
-    Abstract: use PistonSeal, RodSeal, InternalFaceSeal or ExternalFaceSeal.
+    Common geometry, material, and force maths for an O-ring in a gland. Abstract
+    (use `PistonSeal`, `RodSeal`, `InternalFaceSeal`, or `ExternalFaceSeal`).
     """
 
     # [-] Squeeze limits.
@@ -163,7 +190,7 @@ class Oring(System, ABC):
     OD_compression_max = 0.03
 
     # The assembly fit that holds the ring in place and picks it when
-    # auto-sizing: "ID_stretch" or "OD_compression".
+    # auto-sizing ("ID_stretch" or "OD_compression").
     fit = None
 
     name: str # Cosmetic name.
@@ -175,8 +202,8 @@ class Oring(System, ABC):
     gland_OD: u.mm
     gland_Lz: u.mm
     DP: u.bar # Pressure difference across the seal.
-    friction_level: u.none = OringFriction.SPREAD # z-score: OringFriction.
-    gap: u.mm = None # Largest radial extrusion gap (None: unchecked).
+    friction_level: u.none = OringFriction.SPREAD # z-score, see OringFriction.
+    gap: u.mm = None # Largest radial extrusion gap (None is unchecked).
 
     def __init_subclass__(cls, **options):
         # Keep the short `__repr__` below for every seal type, rather than the
@@ -209,7 +236,7 @@ class Oring(System, ABC):
             raise ValueError("gap must be None, or zero or positive")
 
 
-    # ---- Gland geometry -------------------------------------------------------
+    ### GLAND GEOMETRY ##########################################################
 
     gland_Lr = calc(u.mm, # Set through gland_depth/gland_width instead.
         lambda s: (s.gland_OD - s.gland_ID)/2)
@@ -232,7 +259,7 @@ class Oring(System, ABC):
     def contact_D(self): ... # Sealing line diameter.
 
 
-    # ---- Material -------------------------------------------------------------
+    ### MATERIAL ################################################################
 
     @computed(u.MPa)
     def E(self): # Young's modulus. Sets hardness.
@@ -245,11 +272,12 @@ class Oring(System, ABC):
     @E.setter
     def E(self, E):
         return dict(hardness=100 * erf(3.186e-4 * sqrt(E)))
-    nu = calc(u.none, # Poisson's constant.
+    nu = calc(u.none, # Poisson's ratio.
         lambda s: 0.5) # essentially/assumed incompressible.
 
     def mu(self, kind):
-        """ Friction coefficient of the given `kind`, at `friction_level`. """
+        """ Returns the friction coefficient of the given `kind`, at
+        `friction_level`. """
         lo, nom, hi = FRICTION[(self.material, self.lubricated)][kind]
         z = self.friction_level
         return nom * ((hi if z > 0 else lo) / nom)**(abs(z) / _ZBOUND)
@@ -258,7 +286,7 @@ class Oring(System, ABC):
     mu_breakaway = calc(u.none, lambda s: s.mu("breakaway"))
 
 
-    # ---- O-ring fit -----------------------------------------------------------
+    ### O-RING FIT ##############################################################
 
     @computed(u.mm)
     @abstractmethod
@@ -289,33 +317,33 @@ class Oring(System, ABC):
         lambda s, x: {"oring.OD": s.gland_OD / (1 - x)})
 
     def _fit(self):
-        """ (value, min, max, target) of the assembly fit. """
+        # (value, min, max, target) of the assembly fit.
         return tuple(getattr(self, self.fit + suffix)
                      for suffix in ("", "_min", "_max", "_target"))
 
 
-    # ---- Normal (contact) forces ----------------------------------------------
+    ### NORMAL (CONTACT) FORCES #################################################
 
     @computed(u.N_mm)
     def q_normal_squeeze(self):
-        # Lindley: normal force from squeeze per unit length of sealing line.
+        # Normal force from squeeze per unit length of sealing line (Lindley).
         e = self.squeeze
         return self.E * self.effective_CS * (1.25 * e**1.5 + 50 * e**6)
 
     @computed(u.mm)
     def contact_width(self):
-        # Hertz line contact: the cross-section treated as a cylinder of radius
-        # CS/2 pressed onto a flat wall with line load q, at zero pressure.
-        # Elliptical pressure profile over a band of width b. Hertz assumes
-        # b << CS; at typical squeezes b ~ CS/2, so this is extrapolated
-        # (geometry suggests the real width is ~15% larger).
+        # Hertz line contact, with the cross-section treated as a cylinder of
+        # radius CS/2 pressed onto a flat wall with line load q, at zero
+        # pressure. Elliptical pressure profile over a band of width b. Hertz
+        # assumes b << CS, but at typical squeezes b ~ CS/2, so this is
+        # extrapolated (geometry suggests the real width is ~15% larger).
         E_star = self.E / (1 - self.nu**2)
         R = self.effective_CS / 2
         return 2 * sqrt(4 * self.q_normal_squeeze * R / (pi * E_star))
 
     @computed(u.MPa)
     def contact_peak_stress(self):
-        # Peak of the Hertz profile at zero pressure: p0 = 4q / (pi b). Indicates
+        # Peak of the Hertz profile at zero pressure, p0 = 4q / (pi b). Indicates
         # low-pressure / start-up sealing. Under pressure the rubber transmits DP
         # like a fluid, so contact is roughly p0 + DP.
         b = self.contact_width
@@ -324,7 +352,7 @@ class Oring(System, ABC):
     # Total normal force on the sliding surface from squeeze.
     F_normal_squeeze = calc(u.N,
         lambda s: s.q_normal_squeeze * pi * s.contact_D)
-    # Extra normal force on the sliding surface: pressure is transmitted
+    # Extra normal force on the sliding surface. Pressure is transmitted
     # through the rubber and acts over the contact band.
     F_normal_pressure = calc(u.N,
         lambda s: s.DP * s.contact_width * pi * s.contact_D)
@@ -332,40 +360,41 @@ class Oring(System, ABC):
         lambda s: s.F_normal_squeeze + s.F_normal_pressure)
 
 
-    # ---- Extrusion ------------------------------------------------------------
+    ### EXTRUSION ###############################################################
 
-    gap_max = calc(u.mm, # Largest radial extrusion gap, without back-ups.
+    gap_max = calc(u.mm, # Largest radial extrusion gap, without back-up rings.
         lambda s: extrusion_gap(s.DP, s.hardness, s.oring.CS))
     extrusion_margin = calc(u.mm, # Of gap_max over gap.
         lambda s: s.gap_max - s.gap if s.gap is not None else float("nan"))
 
 
-    # ---- Auto-sizing ----------------------------------------------------------
+    ### AUTO-SIZING #############################################################
     #
-    # For every standard O-ring: build a rough gland (_auto_start), let .tweak
+    # For every standard O-ring, build a rough gland (_auto_start), let .tweak
     # set the squeeze and then the gland fill (the setters move only the walls
     # they should), then keep the result if it is acceptable (_auto_ok) and
     # rank it (_auto_rank).
-    #   Radial seals: the bore or rod is given. The ring is chosen by its
+    #   Radial seals have the bore or rod given. The ring is chosen by its
     #     assembly fit, ranked by closeness to the fit target.
-    #   Face seals: the groove walls are free, so the groove is placed around
-    #     each ring at the fit target; the given diameter is the opening the
-    #     seal must go around (minimum groove ID). Smallest seal wins.
+    #   Face seals have free groove walls, so the groove is placed around each
+    #     ring at the fit target. The given diameter is the opening the seal
+    #     must go around (minimum groove ID). Smallest seal wins.
     # Gland walls without a spread (including a plain given diameter) get the
-    # `gland_tol` band for their wall, as `u.tol(wall, band)`; None leaves
-    # one unassessed.
+    # `gland_tol` band for their wall, as `u.tol(wall, band)`. None leaves one
+    # unassessed.
 
     gland_tol = dict(gland_ID=0.05e-3, gland_OD=0.05e-3, gland_Lz=0.1e-3)
 
-    # Rule-of-thumb CS grows with the sealing diameter D, roughly as sqrt(D):
-    # CS ~ 0.42 sqrt(D), both in mm, with a floor. This follows the usual
-    # pairings (1.78 mm around 10-20 mm, 2.62 mm around 25-45 mm, 3.53 mm around
-    # 50-90 mm, 5.33 mm around 120-250 mm). Thinner rings are fragile and
-    # tolerance-sensitive. Thicker rings add friction and bulk.
+    # Rule-of-thumb CS grows with the sealing diameter D, roughly as sqrt(D)
+    # (CS ~ 0.42 sqrt(D), both in mm, with a floor). This follows the usual
+    # pairings (1.78 mm around 10..20 mm, 2.62 mm around 25..45 mm, 3.53 mm
+    # around 50..90 mm, 5.33 mm around 120..250 mm). Thinner rings are fragile
+    # and tolerance-sensitive. Thicker rings add friction and bulk.
     CS_pref_k = 0.42 # [mm^0.5]
 
     @classmethod
     def preferred_CS(cls, D, CS_pref_k=None):
+        """ Returns the rule-of-thumb CS [m] for sealing diameter `D` [m]. """
         if CS_pref_k is None:
             CS_pref_k = cls.CS_pref_k
         return CS_pref_k * sqrt(D*1e3) * 1e-3
@@ -392,7 +421,7 @@ class Oring(System, ABC):
         CS_key = lambda CS: abs(log(CS / CS_pref))
         # Try the rings a CS at a time, closest to the preferred CS first.
         options = []
-        by_CS = sorted(sizes, key=lambda s: CS_key(s.CS)) # stable: keeps order
+        by_CS = sorted(sizes, key=lambda s: CS_key(s.CS)) # stable sort
         for _, group in groupby(by_CS, key=lambda s: CS_key(s.CS)):
             for size in group:
                 start = cls._auto_start(D, size, squeeze)
@@ -411,9 +440,9 @@ class Oring(System, ABC):
                     options.append(o)
             if options and not all_options:
                 break
-        # Rank: CS closest to the preferred CS, then the seal type's own ranking
-        # (fit, or smallest seal), then the reference, so near-identical rings
-        # resolve the same way every time.
+        # Rank by CS closest to the preferred CS, then the seal type's own
+        # ranking (fit, or smallest seal), then the reference, so near-identical
+        # rings resolve the same way every time.
         options.sort(key=lambda o: (
                 CS_key(o.oring.CS),
                 o._auto_rank(),
@@ -430,18 +459,18 @@ class Oring(System, ABC):
         return options[0]
 
 
-    # ---- Tolerances -----------------------------------------------------------
+    ### TOLERANCES ##############################################################
     #
-    # Ranges are 3-sigma FORM bounds from `System.corners` (`corner`'s default),
-    # at the worst corner of any Env inputs: about 1 build in 740 lies beyond
+    # Ranges are 3σ FORM bounds from `System.corners` (`corner`'s default),
+    # at the worst corner of any Env inputs. About 1 build in 740 lies beyond
     # each. The build at a bound is `s.corners(name, worst).build()`.
 
     def bounds(self, name):
-        """ (low, high) of output `name` across tolerances. """
+        """ Returns `(low, high)` of output `name` across tolerances. """
         return tuple(corner(name, worst)(self) for worst in ("min", "max"))
 
 
-    # ---- Requirements ---------------------------------------------------------
+    ### REQUIREMENTS ############################################################
 
     def requirements(self):
         _, fit_lo, fit_hi, _ = self._fit()
@@ -458,7 +487,8 @@ class Oring(System, ABC):
         return reqs
 
     def checks(self):
-        """ Warnings: each requirement not met, and a non-catalogue ring. """
+        """ Returns warnings for each requirement not met, and for a
+        non-catalogue ring. """
         warnings = []
         for m, (lo, hi, v) in self.verify().failed.items():
             side = (f"is below {m.show(lo, self)}" if lo is not None
@@ -469,7 +499,7 @@ class Oring(System, ABC):
         return warnings
 
 
-    # ---- Outline --------------------------------------------------------------
+    ### OUTLINE #################################################################
     #
     # Each outline_* gives a section of (label, text, brief) rows, which the
     # seal types extend. Brief rows make the succinct outline.
@@ -522,6 +552,9 @@ class Oring(System, ABC):
         return []
 
     def outline(self, succinct=False, printed=True):
+        """ Prints the seal's dimensions, fit, contact, forces, and warnings, or
+        returns the text if not `printed`. `succinct` keeps only the brief rows.
+        """
         lube = "lubed" if self.lubricated else "dry"
         lines = [f"{self.name} ({self.seal_name()}): {self.material} "
                  f"{self.display('hardness')}, {lube}, "
@@ -556,9 +589,8 @@ class Oring(System, ABC):
 class RadialSeal(Oring):
     """
     O-ring squeezed radially between two cylinders that slide axially relative to
-    each other. Squeeze is across gland_Lr, width is across gland_Lz.
-
-    Abstract: use PistonSeal or RodSeal.
+    each other. Squeeze is across `gland_Lr`, width is across `gland_Lz`.
+    Abstract (use `PistonSeal` or `RodSeal`).
     """
 
     # [-] Dynamic squeeze limits for a sliding seal, checked at nominal (and
@@ -614,7 +646,7 @@ class RadialSeal(Oring):
         CS = ring.CS * sqrt(ring.MD / self.gland_MD)
         if CS > self.gland_Lr:
             return self.gland_MD
-        # Gland too deep to squeeze the O-ring: it stays seated.
+        # Gland too deep to squeeze the O-ring, so it stays seated.
 
         # Centreline diameter when touching at most one gland wall.
         CS = ring.CS
@@ -632,7 +664,7 @@ class RadialSeal(Oring):
         return MD
 
 
-    # ---- Friction (along the sliding direction) -------------------------------
+    ### FRICTION (ALONG THE SLIDING DIRECTION) ##################################
 
     F_friction_running = calc(u.N,
         lambda s: s.mu_running * s.F_normal_squeeze
@@ -666,12 +698,12 @@ class RadialSeal(Oring):
 
 class PistonSeal(RadialSeal):
     """
-    Groove cut into the plunger, O-ring slides on the housing bore.
+    Groove cut into the plunger, O-ring slides on the housing bore. The fit check
+    is ID stretch onto the groove root.
 
-    gland_ID = groove root diameter (on the plunger)
-    gland_OD = bore diameter (sliding surface)
-    gland_Lz = groove width
-    Fit check: ID stretch onto the groove root.
+        `gland_ID` = groove root diameter (on the plunger)
+        `gland_OD` = bore diameter (sliding surface)
+        `gland_Lz` = groove width
     """
     kind = "piston"
     fit = "ID_stretch"
@@ -681,21 +713,33 @@ class PistonSeal(RadialSeal):
 
     @classmethod
     def auto(cls, name, bore_D, squeeze, gland_fill, **kwargs):
+        """
+        Returns the catalogue seal for a bore of `bore_D`, set to `squeeze` and
+        `gland_fill`. Other keywords are seal fields, or these options.
+        - `CS` keeps only rings of this CS.
+        - `CS_pref_k` is the rule-of-thumb CS factor (see `preferred_CS`).
+        - `sizes` are the rings to try (default the Finer ranges).
+        - `gland_tol` is `{wall: band}` [m] for walls given without a spread
+          (default `gland_tol`). A band of None leaves that wall unassessed.
+        - If `all_options`, returns every acceptable seal, best first.
+        Raises ValueError if no ring fits.
+        """
         return cls._auto(name, bore_D, squeeze, gland_fill, **kwargs)
 
 class RodSeal(RadialSeal):
     """
-    Groove cut into the housing bore, plunger slides through the O-ring.
+    Groove cut into the housing bore, plunger slides through the O-ring. The fit
+    check is OD compression into the groove root.
 
-    gland_ID = plunger diameter (sliding surface)
-    gland_OD = groove root diameter (in the housing)
-    gland_Lz = groove width
-    Fit check: OD compression into the groove root.
+        `gland_ID` = plunger diameter (sliding surface)
+        `gland_OD` = groove root diameter (in the housing)
+        `gland_Lz` = groove width
     """
     kind = "rod"
     fit = "OD_compression"
 
-    # Slightly tweaked OD compression limits (especially for small orings).
+    # Wider OD compression limits than the default (especially for small
+    # O-rings).
     OD_compression_min = 0.005
     OD_compression_max = 0.05
 
@@ -704,30 +748,32 @@ class RodSeal(RadialSeal):
 
     @classmethod
     def auto(cls, name, rod_D, squeeze, gland_fill, **kwargs):
+        """ Rod version of `PistonSeal.auto`, sliding on a rod of `rod_D`. """
         return cls._auto(name, rod_D, squeeze, gland_fill, **kwargs)
 
 
 
 class Groove(System):
-    """ A radial seal's own parts, sized by hand; the assembly gives the rest
+    """ A radial seal's own parts, sized by hand. The assembly gives the rest
     (sliding diameter and conditions). """
     material: MATERIAL_TYPE
     hardness: u.shoreA
     lubricated: bool
     oring: OringSize
-    root: u.mm # Groove root: gland_ID for a piston seal, gland_OD for a rod.
+    root: u.mm # Groove root (gland_ID for a piston seal, gland_OD for a rod).
     Lz: u.mm # Groove width.
     friction_level: u.none = OringFriction.SPREAD
 
     @classmethod
     def of(cls, seal):
-        """ The groove of a PistonSeal or RodSeal. """
+        """ Returns the groove of a `PistonSeal` or `RodSeal`. """
         return cls(oring=seal.oring, root=seal.gland_root, Lz=seal.gland_Lz,
                 material=seal.material, hardness=seal.hardness,
                 lubricated=seal.lubricated, friction_level=seal.friction_level)
 
     def seal(self, kind, name, D, **conditions):
-        """ A `kind` seal (PistonSeal or RodSeal) of this, sliding on `D`. """
+        """ Returns a `kind` seal (`PistonSeal` or `RodSeal`) of this groove,
+        sliding on `D`. """
         ID, OD = (self.root, D) if kind.kind == "piston" else (D, self.root)
         return kind(name=name, oring=self.oring, gland_ID=ID, gland_OD=OD,
                 gland_Lz=self.Lz,
@@ -736,19 +782,20 @@ class Groove(System):
                 **conditions)
 
 class AutoGroove(System):
-    """ A radial seal's own parts, left to `RadialSeal.auto` whenever the seal
-    is built; the assembly gives the rest. """
+    """ A radial seal's own parts, left to `RadialSeal.auto` whenever the seal is
+    built. The assembly gives the rest. """
     material: MATERIAL_TYPE
     hardness: u.shoreA
     lubricated: bool
     squeeze: u.percent = 0.15
     gland_fill: u.percent = 0.7
-    CS: u.mm = None # None: picked by the sliding diameter.
+    CS: u.mm = None # None is picked by the sliding diameter.
     sizes: tuple = None
     friction_level: u.none = OringFriction.SPREAD
 
     def seal(self, kind, name, D, **conditions):
-        """ An auto-sized `kind` seal (PistonSeal or RodSeal) sliding on `D`. """
+        """ Returns an auto-sized `kind` seal (`PistonSeal` or `RodSeal`) sliding
+        on `D`. """
         if self.sizes is not None:
             if "sizes" not in conditions:
                 conditions["sizes"] = self.sizes
@@ -762,18 +809,17 @@ class AutoGroove(System):
 class FaceSeal(Oring):
     """
     O-ring in a groove cut into a flat face, squeezed axially by a mating face.
-    Static seal, so no friction.
+    Static seal, so no friction. Abstract (use `InternalFaceSeal` or
+    `ExternalFaceSeal`).
 
-    gland_ID, gland_OD = inner and outer walls of the groove
-    gland_Lz           = groove depth (the squeeze direction)
-
-    Abstract: use InternalFaceSeal or ExternalFaceSeal.
+        `gland_ID`, `gland_OD` = inner and outer walls of the groove
+        `gland_Lz`             = groove depth (the squeeze direction)
     """
 
-    # [-] New squeeze limits.
+    # [-] Squeeze limits for a static face seal.
     squeeze_min = 0.15
 
-    # [-] New squeeze aim.
+    # [-] Squeeze aim for a static face seal.
     squeeze_aim = (0.15, 0.25)
 
     @property
@@ -793,7 +839,7 @@ class FaceSeal(Oring):
 
     @classmethod
     def _auto_start(cls, D, size, squeeze):
-        # Put the pressure-side wall at the fit target; gland fill then moves
+        # Put the pressure-side wall at the fit target. Gland fill then moves
         # the other wall. Skip rings too small to go around the opening D.
         width = 1.4 * size.CS
         if cls.kind == "internal":
@@ -808,7 +854,7 @@ class FaceSeal(Oring):
     def _auto_ok(self, D):
         return super()._auto_ok(D) and self.gland_ID >= D
     def _auto_rank(self):
-        return self.gland_OD # smallest seal: least pressure force
+        return self.gland_OD # smallest seal has least pressure force
 
     @computed(u.mm)
     def effective_MD(self):
@@ -862,7 +908,7 @@ class FaceSeal(Oring):
 class InternalFaceSeal(FaceSeal):
     """
     Pressure on the inside of the O-ring, pushing the O-ring onto the groove OD.
-    Pressure acts on the area inside the sealing line, taken as gland_OD (upper
+    Pressure acts on the area inside the sealing line, taken as `gland_OD` (upper
     bound), and pushes the faces apart.
     """
     kind = "internal"
@@ -870,12 +916,14 @@ class InternalFaceSeal(FaceSeal):
 
     @classmethod
     def auto(cls, name, min_groove_ID, squeeze, gland_fill, **kwargs):
+        """ Face-seal version of `PistonSeal.auto`, giving the smallest seal
+        whose groove ID is at least `min_groove_ID`. """
         return cls._auto(name, min_groove_ID, squeeze, gland_fill, **kwargs)
 
 class ExternalFaceSeal(FaceSeal):
     """
     Pressure on the outside of the O-ring, pushing the O-ring onto the groove ID.
-    Pressure acts on the area inside the sealing line, taken as gland_ID (lower
+    Pressure acts on the area inside the sealing line, taken as `gland_ID` (lower
     bound), and pushes the faces together.
     """
     kind = "external"
@@ -883,4 +931,6 @@ class ExternalFaceSeal(FaceSeal):
 
     @classmethod
     def auto(cls, name, min_groove_ID, squeeze, gland_fill, **kwargs):
+        """ Face-seal version of `PistonSeal.auto`, giving the smallest seal
+        whose groove ID is at least `min_groove_ID`. """
         return cls._auto(name, min_groove_ID, squeeze, gland_fill, **kwargs)

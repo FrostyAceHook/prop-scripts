@@ -1,19 +1,16 @@
 """
-ISO 286 limits and fits, nominal sizes up to 500 mm: standard tolerance grades
-IT1-IT14 and the fundamental deviations of the common shaft (c-u) and hole
-(C-U) letters.
+ISO 286 limits and fits up to 500 mm, with standard tolerance grades IT1..IT14
+and the fundamental deviations of shaft letters c..u and hole letters C..U.
+Inputs and outputs are SI.
 
     D = u.mm_(6)
-    zone(7, D)              -> 12e-6               zone width [m]
-    deviation("H7", D)      -> (0.0, 12e-6)        (lower, upper) [m]
-    clearance("H7/s6", D)   -> (-27e-6, -7e-6)  (min, max) [m]
+    tolerance(7, D)         -> 12e-6               # IT7
+    deviation("H7", D)      -> (0.0, 12e-6)        # (lower, upper)
+    clearance("H7/s6", D)   -> (-27e-6, -7e-6)     # (min, max)
+    look(D, "H7", "s6", "H7/s6")                   # prints each one's limits
 
-    look(D, "H7", "s6", "H7/s6") -> prints the limits or clearance of each
-                                    class
-
-Sizes are "over the lower step, up to and including the upper". IT01/IT0,
-grades above 14, the letters a, b, j, v-zc (and A, B, J, V-ZC), and sizes over
-500 mm aren't covered.
+Sizes step "over the lower bound, up to and including the upper". IT01, IT0, and
+the letters a, b, j, and v..zc (and their holes) aren't covered.
 """
 
 from bisect import bisect_left
@@ -22,8 +19,11 @@ import re
 import spec as u
 
 
-__all__ = ("zone", "deviation", "clearance")
+__all__ = ("tolerance", "deviation", "clearance")
 
+
+
+### TABLES ######################################################################
 
 # Main size steps [mm] (upper bounds), for IT and the unsubdivided letters.
 MAIN = (3, 6, 10, 18, 30, 50, 80, 120, 180, 250, 315, 400, 500)
@@ -50,7 +50,7 @@ IT = {
          1550),
 }
 
-# Shaft upper deviations es [µm] (c-h), per MAIN step unless FINE.
+# Shaft upper deviations es [µm] (c..h), per MAIN step unless FINE.
 ES = {
     "d": (-20, -30, -40, -50, -65, -80, -100, -120, -145, -170, -190, -210,
           -230),
@@ -65,7 +65,7 @@ ES_FINE = {
           -180, -200, -210, -230, -240, -260, -280, -300, -330, -360, -400,
           -440, -480),
 }
-# Shaft lower deviations ei [µm] (k-u). k is for grades 4-7 (else 0).
+# Shaft lower deviations ei [µm] (k..u). k is for grades 4..7 (else 0).
 EI = {
     "k": (0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4, 5),
     "m": (2, 4, 6, 7, 8, 9, 11, 13, 15, 17, 20, 21, 23),
@@ -85,8 +85,10 @@ EI_FINE = {
 
 
 
+### PRIVATE #####################################################################
+
 def _step(D, steps):
-    # Index of D's [mm] size step.
+    # Index of `D`'s [mm] size step.
     if not 0 < D <= steps[-1]:
         raise ValueError(f"{D:g} mm is outside 0-{steps[-1]} mm")
     return bisect_left(steps, D)
@@ -95,16 +97,17 @@ def _mm(D):
     return round(D*1e3, 9) # m -> mm, clean at the step bounds
 
 def _it(grade, D):
-    # Standard tolerance [µm] of IT`grade` at D [mm].
+    # Standard tolerance [µm] of IT`grade` at `D` [mm].
     if grade not in IT:
         raise ValueError(f"IT{grade} isn't covered (IT1-IT14)")
     return IT[grade][_step(D, MAIN)]
 
 def _shaft(letter, grade, D):
-    # (es, ei) [µm] of a shaft class at D [mm].
+    # (es, ei) [µm] of a shaft class at `D` [mm].
     T = _it(grade, D)
     if letter == "js":
-        T2 = T - 1 if 7 <= grade <= 11 and T % 2 else T # odd -> even below
+        # ISO 286 rounds odd IT7..IT11 down to even.
+        T2 = T - 1 if 7 <= grade <= 11 and T % 2 else T
         return T2/2, -T2/2
     if letter in ES or letter in ES_FINE:
         es = (ES[letter][_step(D, MAIN)] if letter in ES
@@ -121,17 +124,17 @@ def _shaft(letter, grade, D):
     raise ValueError(f"shaft letter {letter!r} isn't covered")
 
 def _hole(letter, grade, D):
-    # (ES, EI) [µm] of a hole class at D [mm], from the shaft letter's.
+    # (ES, EI) [µm] of a hole class at `D` [mm], from the shaft letter's.
     T = _it(grade, D)
     low = letter.lower()
     if low == "js":
         es, ei = _shaft("js", grade, D)
         return es, ei
-    if low in ES or low in ES_FINE: # A-H: EI = -es.
+    if low in ES or low in ES_FINE: # for A..H, EI = -es
         EI_ = -_shaft(low, grade, D)[0]
         return EI_ + T, EI_
-    # K-U: ES = -ei (general rule), + delta (special rule) for K, M, N up to
-    # IT8 and P-U up to IT7. Delta is 0 up to 3 mm.
+    # For K..U, ES = -ei (general rule), + delta (special rule) for K, M, N up
+    # to IT8 and P..U up to IT7. Delta is 0 up to 3 mm.
     if low == "k":
         ei = EI["k"][_step(D, MAIN)] if grade <= 8 else 0
     else:
@@ -150,38 +153,40 @@ def _parse(class_):
     return m.group(1), int(m.group(2))
 
 def _deviations(class_, D):
-    # (lower, upper) [µm] of `class_` at D [mm].
+    # (lower, upper) [µm] of `class_` at `D` [mm].
     letter, grade = _parse(class_)
     hi, lo = (_hole if letter[0].isupper() else _shaft)(letter, grade, D)
     return lo, hi
 
 
-def zone(grade, D):
-    """ Standard tolerance [m] of IT`grade` at D [m]. """
+
+### PUBLIC ######################################################################
+
+def tolerance(grade, D):
+    """ Returns the IT`grade` standard tolerance at size `D`. """
     return round(_it(grade, _mm(D))*1e-6, 12)
 
 def deviation(class_, D):
-    """ (lower, upper) deviations [m] of tolerance class `class_` (e.g. "H7",
-    "s6", "JS7") at nominal size D [m]. """
+    """ Returns the (lower, upper) deviations of `class_`, which is a hole in
+    upper case (like "H7" or "JS7") or a shaft in lower case (like "s6"). """
     lo, hi = _deviations(class_, _mm(D))
     return round(lo*1e-6, 12), round(hi*1e-6, 12)
 
-def clearance(spec_, D):
-    """ (min, max) diametral clearance [m] of fit "HOLE/SHAFT" (e.g. "H7/s6") at
-    D [m]: negative is interference. """
-    if "/" not in spec_:
-        raise ValueError("expected a hole/shaft fit for spec")
-    hole, shaft = (c.strip() for c in spec_.split("/"))
+def clearance(fit, D):
+    """ Returns the (min, max) diametral clearance of `fit` (e.g. "H7/s6").
+    Negative is interference. """
+    if "/" not in fit:
+        raise ValueError(f"expected a hole/shaft fit, got {fit!r}")
+    hole, shaft = (c.strip() for c in fit.split("/"))
     if not (_parse(hole)[0].isupper() and _parse(shaft)[0].islower()):
         raise ValueError(f"expected a HOLE/shaft fit (e.g. \"H7/s6\"), "
-                         f"got {spec_!r}")
+                         f"got {fit!r}")
     H, S = deviation(hole, D), deviation(shaft, D)
     return round(H[0] - S[1], 12), round(H[1] - S[0], 12)
 
 
 def look(D, *classes):
-    """ Prints each classes's limits [µm] at D [m]. Classes may be hole-only,
-    shaft-only, or a hole-shaft pair. """
+    """ Prints the limits [µm] of each hole class, shaft class, or fit. """
     def um(lo, hi):
         slo = "0" if lo == 0 else f"{lo*1e6:+g}"
         shi = "0" if hi == 0 else f"{hi*1e6:+g}"
