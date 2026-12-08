@@ -157,7 +157,7 @@ class Fit(System):
         not `centred`. """
         hole, sep, shaft = (x.strip() for x in fit.partition("/"))
         if not (sep and hole[:1].isupper() and shaft[:1].islower()):
-        raise ValueError(f"expected a HOLE/shaft fit (e.g. \"H7/s6\"), "
-                         f"got {fit!r}")
+            raise ValueError(f"expected a HOLE/shaft fit (e.g. \"H7/s6\"), "
+                             f"got {fit!r}")
         circle = lambda c: Circle(D=u.m_(D, iso286=c, centred=centred))
         return cls(hole=circle(hole), shaft=circle(shaft))

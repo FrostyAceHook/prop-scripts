@@ -55,8 +55,14 @@ def _material(name, E, nu, Ys, Us):
     return Material(name=name, E=u.GPa_(E, tol=0), nu=u.none_(nu, tol=0),
                     Ys=u.MPa_(Ys, tol=0), Us=u.MPa_(Us, tol=0))
 
-AL6061_T6 = _material("Al 6061-T6", E=68.9, nu=0.33, Ys=276, Us=310)
-
+AL_6061      = _material(E=68.9, nu=0.33, Ys=276,  Us=310,
+                         name="Al 6061-T6")
+BRASS_C36000 = _material(E=100,  nu=0.31, Ys=170,  Us=380,
+                         name="Brass C36000 H02")
+STEEL_4140   = _material(E=200,  nu=0.29, Ys=740,  Us=930,
+                         name="Steel 4140 condition U")
+STEEL_100Cr6 = _material(E=210,  nu=0.30, Ys=2000, Us=2010,
+                         name="Steel 100Cr6 hardened")
 
 
 

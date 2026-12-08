@@ -36,8 +36,8 @@ from oring import *
 from system import *
 from system import alias
 from oring import Oring
-from geometry import Circle, Annulus
-from structures import AL6061_T6, ThickWall
+from geometry import Circle, Annulus, Fit
+from structures import AL_6061, BRASS_C36000, ThickWall
 from spring import SPRING_WIRE, Spring
 from balance import Balance
 
@@ -71,13 +71,14 @@ def cavity_ratio(area_ratio):
     return (lo + hi)/2
 
 
-# Young's modulus [Pa] and Poisson's ratio: the ball (hardened steel) and the
-# seat (brass).
-BALL = (200e9, 0.29)
-SEAT = (100e9, 0.34)
-BODY = (69e9, 0.33) # 6061-T6.
-BRASS_YIELD = 310e6 # C36000 half-hard.
-AL_YIELD = 276e6 # 6061-T6.
+# Material properties.
+BRASS_E  = float(BRASS_C36000.E)
+BRASS_nu = float(BRASS_C36000.nu)
+BRASS_Ys = float(BRASS_C36000.Ys)
+ALY_E  = float(AL_6061.E)
+ALY_nu = float(AL_6061.nu)
+ALY_Ys = float(AL_6061.Ys)
+
 
 # The insert's press fit, from an axisymmetric FE of the drawn insert (Ø6.5,
 # 90° cone 5.0 -> 2.0 bore, Ø4.0 recess inside a vertical-sided land, fit band
@@ -184,8 +185,8 @@ class VentValve(System):
     def fit_pressure(s): # Lamé, a brass tube on the 2.0 bore in a thick 6061
                          # body: for reference only (see FIT_GRIP).
         d, di = s.insert.OD, s.insert.ID
-        C = ((1 + BODY[1])/BODY[0]
-             + ((d**2 + di**2)/(d**2 - di**2) - SEAT[1])/SEAT[0])
+        C = ((1 + ALY_nu)/ALY_E
+             + ((d**2 + di**2)/(d**2 - di**2) - BRASS_nu)/BRASS_E)
         return max(0.0, s.interference)/(d*C)
     F_fit = calc(u.N, # Friction pressing it in; also what holds it. From the
                       # FE grip of the drawn insert.
@@ -201,12 +202,12 @@ class VentValve(System):
         lambda s: FIT_VM_POCKET*max(0.0, s.interference))
     land_flow = calc(u.MPa, # Face pressure that flattens a vertical-sided
                             # land: plane strain (it's a ring), 2/√3 x yield.
-        lambda s: 2/sqrt(3)*BRASS_YIELD)
+        lambda s: 2/sqrt(3)*BRASS_Ys)
     F_land = calc(u.N, # Bottomed, to flow the land flat. (The 6061 floor,
                        # under so narrow a land, holds ~2.6-3x its yield.)
         lambda s: s.land_flow*s.land.A)
     F_land_old = calc(u.N,
-        lambda s: BRASS_YIELD*s.land.A)
+        lambda s: BRASS_Ys*s.land.A)
     land_enlargement = calc(u.none, # Land area after pressing at
                                     # F_insert_used, over before.
         lambda s: max(1.0, (s.F_insert_used - s.F_fit)/s.land_flow/s.land.A))
@@ -221,7 +222,7 @@ class VentValve(System):
         lambda s: s.F_fit - s.F_tank_on_insert)
     F_coin = calc(u.N, # Ball's axial load to coin the seat band: fully
                        # plastic (~3x yield) across it, normal to the cone.
-        lambda s: 3*BRASS_YIELD*s.coin_width * s.seat.p/SQRT2)
+        lambda s: 3*BRASS_Ys*s.coin_width * s.seat.p/SQRT2)
     P_coin = calc(u.bar, # Supply to coin the seat band.
         lambda s: s.P_supply(s.F_coin, spring=False))
     P_insert = calc(u.bar, # Supply to press the insert home and flow its land.
@@ -247,9 +248,9 @@ class VentValve(System):
 
     # --- seals ---
     gap_shaft = calc(u.mm, # Largest radial gap: shaft pushed to one side.
-        lambda s: max(0.0, s.shaft_bore.D - s.shaft.D))
+        lambda s: max(0.0, Fit(hole=s.shaft_bore, shaft=s.shaft).clearance))
     gap_piston = calc(u.mm,
-        lambda s: max(0.0, s.piston.D - s.piston_shaft.D))
+        lambda s: max(0.0, Fit(hole=s.piston, shaft=s.piston_shaft).clearance))
     or_shaft = calc(RodSeal, # Shaft through the housing: cavity to dry side.
         lambda s: s.gr_shaft.tweak(friction_level=s.friction_level).seal(
             RodSeal, "Shaft (N2O side)", s.shaft.D, DP=s.P_cavity - u.ATM,
@@ -317,8 +318,8 @@ class VentValve(System):
             "spring_outer_gap": (self.spring_gap_min, None),
             corner("seat_load_ratio", "max"): (None, self.seat_ratio_max),
             corner("retention"): (0.0, None),
-            corner("vm_seat", "max"): (None, BRASS_YIELD),
-            corner("vm_pocket", "max"): (None, AL_YIELD),
+            corner("vm_seat", "max"): (None, BRASS_Ys),
+            corner("vm_pocket", "max"): (None, ALY_Ys),
         }
 
 @metric(u.N, "closing.margin (outlets clear)")
@@ -378,14 +379,14 @@ def venting(vv, V=u.L_(11), m0=u.kg_(8), T0=u.degC_(5), Cd=0.65,
 
 def thick_walls(vv):
     inlet = ThickWall(
-        mat=AL6061_T6,
+        mat=AL_6061,
         wall=Annulus(OD=u.mm_(25.4/4, tol=(-0.05, 0)), ID=u.mm_(3, tol=0.1)),
         Pi=corner("P_tank", "max")(vv),
     )
     print("inlet ", end="")
     inlet.extents("SF", printed=True)
     piston = ThickWall(
-        mat=AL6061_T6,
+        mat=AL_6061,
         wall=Annulus(ID=vv.piston.D, th=u.mm_(2.5, tol=0.1)),
         Pi=corner("P_insert", "max")(vv),
     )
